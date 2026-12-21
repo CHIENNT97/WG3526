@@ -1,0 +1,235 @@
+#!/usr/bin/lua
+-- Global TTL / Hop Limit Configuration CGI for OpenWrt/XWRT (fw4 / nftables)
+
+local json = require("luci.jsonc")
+require("wwan_auth").require_auth()
+
+local NFT_FILE = "/etc/nftables.d/90-wwan-ttl.nft"
+
+local function send_json(tbl)
+	io.write("Content-Type: application/json; charset=utf-8\r\n")
+	io.write("Cache-Control: no-cache, no-store, must-revalidate\r\n")
+	io.write("Pragma: no-cache\r\n")
+	io.write("Expires: 0\r\n\r\n")
+	io.write(json.stringify(tbl, false))
+	io.write("\n")
+end
+
+local function trim(s)
+	if not s then return "" end
+	return (s:gsub("^%s+", ""):gsub("%s+$", ""))
+end
+
+local function read_file(path)
+	local f = io.open(path, "r")
+	if not f then return nil end
+	local content = f:read("*a")
+	f:close()
+	return content
+end
+
+local function write_file(path, content)
+	local f = io.open(path, "w")
+	if not f then return false end
+	f:write(content)
+	f:close()
+	return true
+end
+
+local function run_cmd(cmd)
+	local p = io.popen(cmd)
+	if not p then return "" end
+	local out = p:read("*a") or ""
+	p:close()
+	return out
+end
+
+local function read_request_json()
+	local method = os.getenv("REQUEST_METHOD") or "GET"
+	if method ~= "POST" then return nil end
+	local clen = tonumber(os.getenv("CONTENT_LENGTH") or "0") or 0
+	if clen <= 0 or clen > 16384 then return nil end
+	local body = trim(io.read(clen) or "")
+	if body == "" then return nil end
+	local ok, data = pcall(json.parse, body)
+	if ok and type(data) == "table" then return data end
+	return nil
+end
+
+local function get_live_rules()
+	local post = trim(run_cmd("/usr/sbin/nft list chain inet fw4 wwan_ttl_postrouting 2>/dev/null"))
+	local pre = trim(run_cmd("/usr/sbin/nft list chain inet fw4 wwan_ttl_prerouting 2>/dev/null"))
+	local parts = {}
+	if post ~= "" then parts[#parts + 1] = post end
+	if pre ~= "" then parts[#parts + 1] = pre end
+	return table.concat(parts, "\n\n"), (post ~= "" or pre ~= "")
+end
+
+local function parse_config()
+	local cfg = {
+		enabled = false,
+		ttl = 64,
+		scope = "all",
+		ipv6 = true,
+		prerouting = false,
+	}
+	local txt = read_file(NFT_FILE)
+	if not txt then return cfg end
+	local header = txt:match("#%s*WWAN_TTL_CFG%s+([^\n]+)")
+	if header then
+		local en = header:match("enabled=(%d+)")
+		local tv = header:match("ttl=(%d+)")
+		local sc = header:match("scope=([%w_]+)")
+		local v6 = header:match("ipv6=(%d+)")
+		local pr = header:match("prerouting=(%d+)")
+		cfg.enabled = (en == "1")
+		if tv then cfg.ttl = tonumber(tv) or 64 end
+		if sc == "all" or sc == "wan_modem" then cfg.scope = sc end
+		if v6 then cfg.ipv6 = (v6 == "1") end
+		if pr then cfg.prerouting = (pr == "1") end
+	else
+		cfg.enabled = true
+	end
+	return cfg
+end
+
+local function build_nft_content(ttl, scope, ipv6, prerouting)
+	local lines = {
+		string.format(
+			"# WWAN_TTL_CFG enabled=1 ttl=%d scope=%s ipv6=%d prerouting=%d",
+			ttl, scope, ipv6 and 1 or 0, prerouting and 1 or 0
+		),
+		"chain wwan_ttl_postrouting {",
+		"    type filter hook postrouting priority mangle; policy accept;",
+	}
+	if scope == "all" then
+		lines[#lines + 1] = string.format('    oifname != "lo" ip ttl set %d', ttl)
+		if ipv6 then
+			lines[#lines + 1] = string.format('    oifname != "lo" ip6 hoplimit set %d', ttl)
+		end
+	else
+		lines[#lines + 1] = string.format('    oifname != { "lo", "br-lan" } ip ttl set %d', ttl)
+		if ipv6 then
+			lines[#lines + 1] = string.format('    oifname != { "lo", "br-lan" } ip6 hoplimit set %d', ttl)
+		end
+	end
+	lines[#lines + 1] = "}"
+
+	if prerouting then
+		lines[#lines + 1] = ""
+		lines[#lines + 1] = "chain wwan_ttl_prerouting {"
+		lines[#lines + 1] = "    type filter hook prerouting priority mangle; policy accept;"
+		if scope == "all" then
+			lines[#lines + 1] = string.format('    iifname != "lo" ip ttl set %d', ttl)
+			if ipv6 then
+				lines[#lines + 1] = string.format('    iifname != "lo" ip6 hoplimit set %d', ttl)
+			end
+		else
+			lines[#lines + 1] = string.format('    iifname != { "lo", "br-lan" } ip ttl set %d', ttl)
+			if ipv6 then
+				lines[#lines + 1] = string.format('    iifname != { "lo", "br-lan" } ip6 hoplimit set %d', ttl)
+			end
+		end
+		lines[#lines + 1] = "}"
+	end
+	lines[#lines + 1] = ""
+	return table.concat(lines, "\n")
+end
+
+local ok, err = pcall(function()
+	local method = os.getenv("REQUEST_METHOD") or "GET"
+	if method == "POST" then
+		local req = read_request_json()
+		if not req then
+			send_json({ ok = false, message = "Dữ liệu gửi lên không hợp lệ" })
+			return
+		end
+		local enabled = (req.enabled == true or req.enabled == "true" or req.enabled == 1 or req.enabled == "1")
+		if not enabled then
+			os.remove(NFT_FILE)
+			local reload_out = trim(run_cmd("/sbin/fw4 reload 2>&1"))
+			local rules, active = get_live_rules()
+			send_json({
+				ok = true,
+				enabled = false,
+				active = active,
+				ttl = 64,
+				scope = "all",
+				ipv6 = true,
+				prerouting = false,
+				rules = rules,
+				reload_output = reload_out,
+				message = "Đã tắt chỉnh TTL và khôi phục mặc định",
+			})
+			return
+		end
+
+		local ttl = tonumber(req.ttl)
+		if not ttl or ttl < 1 or ttl > 255 or math.floor(ttl) ~= ttl then
+			send_json({ ok = false, message = "Giá trị TTL phải là số nguyên từ 1 đến 255" })
+			return
+		end
+		ttl = math.floor(ttl)
+
+		local scope = trim(tostring(req.scope or "all"))
+		if scope ~= "wan_modem" and scope ~= "all" then
+			scope = "all"
+		end
+		local ipv6 = (req.ipv6 == true or req.ipv6 == "true" or req.ipv6 == 1 or req.ipv6 == "1")
+		local prerouting = (req.prerouting == true or req.prerouting == "true" or req.prerouting == 1 or req.prerouting == "1")
+
+		local content = build_nft_content(ttl, scope, ipv6, prerouting)
+		if not write_file(NFT_FILE, content) then
+			send_json({ ok = false, message = "Không thể ghi file cấu hình " .. NFT_FILE })
+			return
+		end
+
+		local reload_rc = os.execute("/sbin/fw4 reload >/tmp/wwan_ttl_reload.log 2>&1")
+		local reload_out = trim(read_file("/tmp/wwan_ttl_reload.log") or "")
+		os.remove("/tmp/wwan_ttl_reload.log")
+		local rules, active = get_live_rules()
+
+		if (reload_rc ~= 0 and reload_rc ~= true) or not active then
+			os.remove(NFT_FILE)
+			os.execute("/sbin/fw4 reload >/dev/null 2>&1")
+			send_json({
+				ok = false,
+				enabled = false,
+				active = false,
+				message = "Lỗi khi áp dụng fw4/nftables: " .. (reload_out ~= "" and reload_out or "không tạo được chain TTL"),
+			})
+			return
+		end
+
+		send_json({
+			ok = true,
+			enabled = true,
+			active = active,
+			ttl = ttl,
+			scope = scope,
+			ipv6 = ipv6,
+			prerouting = prerouting,
+			rules = rules,
+			message = string.format("Đã áp dụng TTL = %d cho toàn modem (tự lưu sau khi khởi động lại)", ttl),
+		})
+		return
+	end
+
+	-- GET
+	local cfg = parse_config()
+	local rules, active = get_live_rules()
+	send_json({
+		ok = true,
+		enabled = cfg.enabled,
+		active = active,
+		ttl = cfg.ttl,
+		scope = cfg.scope,
+		ipv6 = cfg.ipv6,
+		prerouting = cfg.prerouting,
+		rules = rules,
+	})
+end)
+
+if not ok then
+	send_json({ ok = false, message = "Lỗi nội bộ: " .. tostring(err) })
+end

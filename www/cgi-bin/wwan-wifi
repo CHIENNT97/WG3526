@@ -1,0 +1,211 @@
+#!/usr/bin/lua
+-- Wi-Fi Configuration CGI Backend for OpenWrt/XWRT (radio0 2.4GHz / radio1 5GHz)
+
+local json = require("luci.jsonc")
+require("wwan_auth").require_auth()
+
+local function send_json(tbl)
+	io.write("Content-Type: application/json; charset=utf-8\r\n")
+	io.write("Cache-Control: no-cache, no-store, must-revalidate\r\n")
+	io.write("Pragma: no-cache\r\n")
+	io.write("Expires: 0\r\n\r\n")
+	io.write(json.stringify(tbl, false))
+	io.write("\n")
+end
+
+local function trim(s)
+	if not s then return "" end
+	return (s:gsub("^%s+", ""):gsub("%s+$", ""))
+end
+
+local function run_cmd(cmd)
+	local p = io.popen(cmd)
+	if not p then return "" end
+	local out = p:read("*a") or ""
+	p:close()
+	return out
+end
+
+local function sh_quote(s)
+	return "'" .. tostring(s):gsub("'", "'\\''") .. "'"
+end
+
+local function parse_uci_wireless()
+	local out = run_cmd("uci show wireless 2>/dev/null")
+	local map = {}
+	for line in out:gmatch("[^\n]+") do
+		local sec, opt, val = line:match("^wireless%.([^.]+).([^=]+)=(.*)$")
+		if sec and opt then
+			val = trim(val)
+			if val:sub(1, 1) == "'" and val:sub(-1) == "'" then
+				val = val:sub(2, -2):gsub("'\\''", "'")
+			end
+			map[sec] = map[sec] or {}
+			map[sec][opt] = val
+		end
+	end
+	return map
+end
+
+local function get_iwinfo(netdev)
+	local info = run_cmd("iwinfo " .. sh_quote(netdev) .. " info 2>/dev/null")
+	local hw = info:match("Hardware:%s*.-%[([^%]]+)%]") or ""
+	local ch = info:match("Channel:%s*(%d+)")
+	local assoc = run_cmd("iwinfo " .. sh_quote(netdev) .. " assoclist 2>/dev/null")
+	local clients = 0
+	for line in assoc:gmatch("[^\n]+") do
+		if line:match("^[%x:]+%s+") then
+			clients = clients + 1
+		end
+	end
+	return {
+		hardware = trim(hw),
+		live_channel = ch and tonumber(ch) or nil,
+		clients = clients,
+	}
+end
+
+local function read_request_json()
+	local method = os.getenv("REQUEST_METHOD") or "GET"
+	if method ~= "POST" then return nil end
+	local clen = tonumber(os.getenv("CONTENT_LENGTH") or "0") or 0
+	if clen <= 0 or clen > 32768 then return nil end
+	local body = trim(io.read(clen) or "")
+	if body == "" then return nil end
+	local ok, data = pcall(json.parse, body)
+	if ok and type(data) == "table" then return data end
+	return nil
+end
+
+local ALLOWED_RADIOS = {
+	radio0 = { iface = "default_radio0", netdev = "phy0-ap0", label = "Wi-Fi 2.4 GHz", default_band = "2g" },
+	radio1 = { iface = "default_radio1", netdev = "phy1-ap0", label = "Wi-Fi 5 GHz", default_band = "5g" },
+}
+local ALLOWED_ENC = { none = true, psk2 = true, ["sae-mixed"] = true, ["psk-mixed"] = true }
+local ALLOWED_HT = { HT20 = true, HT40 = true, VHT20 = true, VHT40 = true, VHT80 = true }
+
+local ok, err = pcall(function()
+	local method = os.getenv("REQUEST_METHOD") or "GET"
+	if method == "POST" then
+		local req = read_request_json()
+		if not req then
+			send_json({ ok = false, message = "Dữ liệu gửi lên không hợp lệ" })
+			return
+		end
+		local radio = trim(tostring(req.radio or ""))
+		local meta = ALLOWED_RADIOS[radio]
+		if not meta then
+			send_json({ ok = false, message = "Radio không hợp lệ" })
+			return
+		end
+		local iface = meta.iface
+		local ssid = tostring(req.ssid or "")
+		if #ssid < 1 or #ssid > 32 or ssid:match("[%c]") then
+			send_json({ ok = false, message = "Tên Wi-Fi (SSID) phải từ 1 đến 32 ký tự và không chứa ký tự điều khiển" })
+			return
+		end
+		local enc = trim(tostring(req.encryption or "none"))
+		if not ALLOWED_ENC[enc] then
+			send_json({ ok = false, message = "Kiểu bảo mật không được hỗ trợ" })
+			return
+		end
+		local key = tostring(req.key or "")
+		if enc ~= "none" and (#key < 8 or #key > 63 or key:match("[%c]")) then
+			send_json({ ok = false, message = "Mật khẩu Wi-Fi phải từ 8 đến 63 ký tự" })
+			return
+		end
+		local channel = trim(tostring(req.channel or "auto"))
+		if channel ~= "auto" then
+			local chn = tonumber(channel)
+			if not chn or chn < 1 or chn > 177 or math.floor(chn) ~= chn then
+				send_json({ ok = false, message = "Kênh phát không hợp lệ" })
+				return
+			end
+			channel = tostring(chn)
+		end
+		local htmode = trim(tostring(req.htmode or ""))
+		if htmode ~= "" and not ALLOWED_HT[htmode] then
+			send_json({ ok = false, message = "Độ rộng kênh (htmode) không hợp lệ" })
+			return
+		end
+		local txpower = trim(tostring(req.txpower or ""))
+		if txpower ~= "" then
+			local tp = tonumber(txpower)
+			if not tp or tp < 1 or tp > 30 or math.floor(tp) ~= tp then
+				send_json({ ok = false, message = "Công suất phát (txpower) phải từ 1 đến 30 dBm" })
+				return
+			end
+			txpower = tostring(tp)
+		end
+		local disabled = (req.disabled == true or req.disabled == "1" or req.disabled == 1) and "1" or "0"
+		local hidden = (req.hidden == true or req.hidden == "1" or req.hidden == 1) and "1" or "0"
+
+		local cmds = {
+			"uci set wireless." .. radio .. ".disabled=" .. sh_quote(disabled),
+			"uci set wireless." .. radio .. ".channel=" .. sh_quote(channel),
+			"uci set wireless." .. iface .. ".ssid=" .. sh_quote(ssid),
+			"uci set wireless." .. iface .. ".encryption=" .. sh_quote(enc),
+			"uci set wireless." .. iface .. ".hidden=" .. sh_quote(hidden),
+		}
+		if htmode ~= "" then
+			cmds[#cmds + 1] = "uci set wireless." .. radio .. ".htmode=" .. sh_quote(htmode)
+		end
+		if txpower ~= "" then
+			cmds[#cmds + 1] = "uci set wireless." .. radio .. ".txpower=" .. sh_quote(txpower)
+		end
+		if enc == "none" then
+			cmds[#cmds + 1] = "uci -q delete wireless." .. iface .. ".key || true"
+		else
+			cmds[#cmds + 1] = "uci set wireless." .. iface .. ".key=" .. sh_quote(key)
+		end
+		cmds[#cmds + 1] = "uci commit wireless"
+		local rc = os.execute(table.concat(cmds, " && "))
+		if rc ~= 0 and rc ~= true then
+			send_json({ ok = false, message = "Không thể lưu cấu hình UCI wireless" })
+			return
+		end
+
+		-- Reload Wi-Fi slightly delayed so HTTP response finishes cleanly
+		os.execute("sh -c 'sleep 1; wifi reload' >/dev/null 2>&1 &")
+		send_json({
+			ok = true,
+			radio = radio,
+			message = "Đã lưu " .. meta.label .. " (" .. ssid .. "), đang tải lại Wi-Fi (mất ~3-5 giây)...",
+		})
+		return
+	end
+
+	-- GET: return current config + live status
+	local w = parse_uci_wireless()
+	local radios = {}
+	for _, rname in ipairs({ "radio0", "radio1" }) do
+		local meta = ALLOWED_RADIOS[rname]
+		local r = w[rname] or {}
+		local f = w[meta.iface] or {}
+		local iw = get_iwinfo(meta.netdev)
+		radios[#radios + 1] = {
+			radio = rname,
+			iface = meta.iface,
+			netdev = meta.netdev,
+			label = meta.label,
+			band = r.band or meta.default_band,
+			disabled = (r.disabled == "1" or f.disabled == "1"),
+			ssid = f.ssid or "",
+			encryption = f.encryption or "none",
+			key = f.key or "",
+			hidden = (f.hidden == "1"),
+			channel = r.channel or "auto",
+			htmode = r.htmode or (meta.default_band == "5g" and "VHT80" or "HT20"),
+			txpower = r.txpower or "",
+			country = r.country or "",
+			hardware = iw.hardware,
+			live_channel = iw.live_channel,
+			clients = iw.clients,
+		}
+	end
+	send_json({ ok = true, radios = radios })
+end)
+
+if not ok then
+	send_json({ ok = false, message = "Lỗi nội bộ: " .. tostring(err) })
+end

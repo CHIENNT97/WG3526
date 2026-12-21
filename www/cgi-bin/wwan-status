@@ -1,0 +1,1767 @@
+#!/usr/bin/lua
+-- WWAN Signal Monitor CGI Backend for OpenWrt/XWRT
+-- Supports: Dell DW5821e (T77W968), Fibocom L860-GL, Quectel EC20F
+
+local json = require("luci.jsonc")
+require("wwan_auth").require_auth()
+local ok_nx, nixio = pcall(require, "nixio")
+
+local CACHE_FILE = "/tmp/wwan_cache.json"
+local STATIC_CACHE_FILE = "/tmp/wwan_static_cache.json"
+local CACHE_TTL = 2
+local STATIC_CACHE_TTL = 60
+local LOCK_DIR = "/tmp/wwan_status.lock"
+
+local function send_json(tbl)
+	io.write("Content-Type: application/json; charset=utf-8\r\n")
+	io.write("Cache-Control: no-cache, no-store, must-revalidate\r\n")
+	io.write("Pragma: no-cache\r\n")
+	io.write("Expires: 0\r\n\r\n")
+	io.write(json.stringify(tbl, false))
+	io.write("\n")
+end
+
+local function trim(s)
+	if not s then return "" end
+	return (s:gsub("^%s+", ""):gsub("%s+$", ""))
+end
+
+local function round1(n)
+	if not n then return nil end
+	return math.floor(n * 10 + 0.5) / 10
+end
+
+local function read_file(path)
+	local f = io.open(path, "r")
+	if not f then return nil end
+	local content = f:read("*a")
+	f:close()
+	return content
+end
+
+local function write_file(path, content)
+	local f = io.open(path, "w")
+	if not f then return false end
+	f:write(content)
+	f:close()
+	return true
+end
+
+local function file_exists(path)
+	local f = io.open(path, "r")
+	if f then
+		f:close()
+		return true
+	end
+	return false
+end
+
+local function file_mtime(path)
+	local p = io.popen("date -r '" .. path .. "' +%s 2>/dev/null")
+	if not p then return 0 end
+	local out = trim(p:read("*a"))
+	p:close()
+	return tonumber(out) or 0
+end
+
+local function run_cmd(cmd)
+	local p = io.popen(cmd)
+	if not p then return "" end
+	local out = p:read("*a") or ""
+	p:close()
+	return out
+end
+
+local function sh_quote(s)
+	return "'" .. tostring(s):gsub("'", "'\\''") .. "'"
+end
+
+local function acquire_lock()
+	local now = os.time()
+	local ts_str = read_file(LOCK_DIR .. "/ts")
+	if ts_str then
+		local ts = tonumber(trim(ts_str)) or 0
+		if now - ts > 15 then
+			os.execute("rm -rf " .. LOCK_DIR .. " 2>/dev/null")
+		end
+	end
+	for _ = 1, 30 do
+		local ok = os.execute("mkdir " .. LOCK_DIR .. " 2>/dev/null")
+		if ok == 0 or ok == true then
+			write_file(LOCK_DIR .. "/ts", tostring(os.time()))
+			return true
+		end
+		if ok_nx and nixio and nixio.nanosleep then
+			nixio.nanosleep(0, 120000000)
+		else
+			os.execute("sleep 1")
+		end
+	end
+	return false
+end
+
+local function release_lock()
+	os.execute("rm -rf " .. LOCK_DIR .. " 2>/dev/null")
+end
+
+local function ensure_tty_ready(port)
+	if not port or port == "" then return end
+	local dev = port:match("([^/]+)$") or "tty"
+	local marker = "/tmp/wwan_tty_ready_" .. dev
+	local cur_id = "1"
+	if ok_nx and nixio and nixio.fs and nixio.fs.stat then
+		local st = nixio.fs.stat(port)
+		if st and st.ctime then cur_id = tostring(st.ctime) end
+	end
+	local saved = read_file(marker)
+	if saved and trim(saved) == cur_id then return end
+
+	local gscript = "/tmp/wwan_init_" .. dev .. ".gcom"
+	write_file(gscript, [[opengt
+set com 115200n81
+set comecho off
+set senddelay 0.01
+waitquiet 0.2 0.05
+send "ATE0^m"
+waitfor 1 "OK","ERROR"
+exit 0
+]])
+	os.execute(string.format("timeout 3 gcom -d %s -s %s >/dev/null 2>&1", sh_quote(port), sh_quote(gscript)))
+	os.remove(gscript)
+	write_file(marker, cur_id)
+end
+
+local function at_cmd(port, cmd, timeout_sec)
+	if not port or port == "" then return "" end
+	ensure_tty_ready(port)
+	timeout_sec = timeout_sec or 2
+	local full = string.format(
+		"printf '%%s\\n' %s | timeout %d atinout - %s - 2>/dev/null",
+		sh_quote(cmd),
+		timeout_sec,
+		sh_quote(port)
+	)
+	local out = run_cmd(full)
+	out = out:gsub("\r", "")
+	return out
+end
+
+local function at_batch(port, cmds, timeout_sec)
+	if not port or port == "" or #cmds == 0 then return {} end
+	ensure_tty_ready(port)
+	timeout_sec = timeout_sec or 4
+	local qargs = {}
+	for _, c in ipairs(cmds) do
+		qargs[#qargs + 1] = sh_quote(c)
+	end
+	local full = string.format(
+		"printf '%%s\\n' %s | timeout %d atinout - %s - 2>/dev/null",
+		table.concat(qargs, " "),
+		timeout_sec,
+		sh_quote(port)
+	)
+	local out = run_cmd(full):gsub("\r", "")
+	local blocks = {}
+	local curr = {}
+	for line in out:gmatch("[^\n]+") do
+		local t = trim(line)
+		if t ~= "" then
+			curr[#curr + 1] = t
+			if t == "OK" or t == "ERROR" or t:match("^%+CME ERROR") or t:match("^%+CMS ERROR") then
+				blocks[#blocks + 1] = table.concat(curr, "\n")
+				curr = {}
+			end
+		end
+	end
+	if #curr > 0 then
+		blocks[#blocks + 1] = table.concat(curr, "\n")
+	end
+	return blocks
+end
+
+local function clean_at_lines(out)
+	local lines = {}
+	for line in (out or ""):gmatch("[^\n]+") do
+		local t = trim(line)
+		if t ~= "" and t ~= "OK" and t ~= "ERROR" and not t:match("^AT[%+%^%w]") and not t:match("^%+CME ERROR") then
+			lines[#lines + 1] = t
+		end
+	end
+	return lines
+end
+
+local function parse_csv_fields(str)
+	local res = {}
+	local i = 1
+	local len = #str
+	while i <= len do
+		local c = str:sub(i, i)
+		if c == '"' then
+			local j = str:find('"', i + 1, true)
+			if j then
+				res[#res + 1] = str:sub(i + 1, j - 1)
+				i = j + 1
+				if str:sub(i, i) == "," then i = i + 1 end
+			else
+				res[#res + 1] = str:sub(i + 1)
+				break
+			end
+		else
+			local j = str:find(",", i, true)
+			if j then
+				res[#res + 1] = trim(str:sub(i, j - 1))
+				i = j + 1
+			else
+				res[#res + 1] = trim(str:sub(i))
+				break
+			end
+		end
+	end
+	return res
+end
+
+local function quectel_bw_mhz(idx)
+	local map = {
+		["0"] = 1.4,
+		["1"] = 3,
+		["2"] = 5,
+		["3"] = 10,
+		["4"] = 15,
+		["5"] = 20,
+	}
+	return map[tostring(idx)]
+end
+
+local function act_to_rat(act)
+	local n = tonumber(act)
+	if not n then return nil end
+	if n == 0 or n == 1 or n == 3 then return "GSM"
+	elseif n == 2 or n == 4 or n == 5 or n == 6 then return "WCDMA"
+	elseif n == 7 then return "LTE"
+	elseif n == 10 or n == 11 or n == 12 or n == 13 then return "5G NR"
+	end
+	return nil
+end
+
+local function scan_usb_modems()
+	local known = {
+		["2c7c:0125"] = "ec20f",
+		["413c:81e4"] = "dw5829",
+		["413c:81e6"] = "dw5829",
+		["413c:81d7"] = "dw5829",
+		["413c:81e0"] = "dw5829",
+		["0489:e0b4"] = "dw5829",
+		["0489:e0b5"] = "dw5829",
+		["8087:095a"] = "l860",
+		["2cb7:0007"] = "l860",
+	}
+	local out = run_cmd([[
+for d in /sys/bus/usb/devices/*; do
+	[ -f "$d/idVendor" ] && [ -f "$d/idProduct" ] || continue
+	v=$(cat "$d/idVendor" 2>/dev/null)
+	p=$(cat "$d/idProduct" 2>/dev/null)
+	m=$(cat "$d/manufacturer" 2>/dev/null)
+	pr=$(cat "$d/product" 2>/dev/null)
+	echo "$v:$p|$m|$pr"
+done
+]])
+	local found = {}
+	for line in out:gmatch("[^\n]+") do
+		local vidpid, mfg, prod = line:match("^([^|]+)|([^|]*)|(.*)$")
+		if vidpid then
+			vidpid = vidpid:lower()
+			local card = known[vidpid]
+			found[#found + 1] = {
+				vidpid = vidpid,
+				manufacturer = trim(mfg),
+				product = trim(prod),
+				card = card,
+			}
+		end
+	end
+	return found
+end
+
+local function get_mmcli_info()
+	local list = run_cmd("timeout 3 mmcli -L 2>/dev/null")
+	local idx = list:match("/Modem/(%d+)")
+	if not idx then return nil end
+	local jraw = run_cmd("timeout 3 mmcli -m " .. idx .. " -J 2>/dev/null")
+	local ok, data = pcall(json.parse, jraw)
+	if not ok or type(data) ~= "table" or not data.modem then
+		return { index = idx }
+	end
+	local m = data.modem
+	local g = m.generic or {}
+	local tg = m["3gpp"] or {}
+	local rev_raw = (g.revision and g.revision ~= "--") and tostring(g.revision) or nil
+	local rev_clean = rev_raw and trim(rev_raw:match("^([^\r\n]+)") or rev_raw) or nil
+	local access_tech = nil
+	if type(g["access-technologies"]) == "table" and g["access-technologies"][1] and g["access-technologies"][1] ~= "--" then
+		access_tech = tostring(g["access-technologies"][1]):upper()
+	end
+	local lte_bands = {}
+	if type(g["current-bands"]) == "table" then
+		for _, bname in ipairs(g["current-bands"]) do
+			local bn = tostring(bname):match("^eutran%-(%d+)$")
+			if bn then lte_bands[#lte_bands + 1] = tonumber(bn) end
+		end
+		table.sort(lte_bands)
+	end
+	local info = {
+		index = idx,
+		manufacturer = g.manufacturer ~= "--" and g.manufacturer or nil,
+		model = g.model ~= "--" and g.model or nil,
+		revision = rev_clean,
+		imei = (tg.imei and tg.imei ~= "--") and tg.imei or (g["equipment-identifier"] ~= "--" and g["equipment-identifier"] or nil),
+		primary_port = g["primary-port"] ~= "--" and g["primary-port"] or nil,
+		state = g.state ~= "--" and g.state or nil,
+		operator_name = (tg["operator-name"] and tg["operator-name"] ~= "--") and tg["operator-name"] or nil,
+		operator_code = (tg["operator-code"] and tg["operator-code"] ~= "--") and tg["operator-code"] or nil,
+		access_tech = access_tech,
+		lte_bands = lte_bands,
+		signal_percent = nil,
+		at_ports = {},
+		net_port = nil,
+		own_number = (g["own-numbers"] and g["own-numbers"][1]) or nil,
+	}
+	if g["signal-quality"] and tonumber(g["signal-quality"].value) then
+		info.signal_percent = tonumber(g["signal-quality"].value)
+	end
+	if type(g.ports) == "table" then
+		for _, p in ipairs(g.ports) do
+			local pname, ptype = p:match("^(%S+)%s+%(([^)]+)%)")
+			if pname and ptype then
+				if ptype == "at" then
+					info.at_ports[#info.at_ports + 1] = "/dev/" .. pname
+				elseif ptype == "net" and not info.net_port then
+					info.net_port = pname
+				end
+			end
+		end
+	end
+	return info
+end
+
+local function pick_at_port(mm)
+	local candidates = {}
+	local seen = {}
+	local primary_dev = mm and mm.primary_port and ("/dev/" .. mm.primary_port) or nil
+
+	local function add(p)
+		if p and not seen[p] and file_exists(p) then
+			seen[p] = true
+			candidates[#candidates + 1] = p
+		end
+	end
+
+	-- Prefer secondary AT ports from ModemManager so we don't clash with primary_port
+	if mm and mm.at_ports then
+		for _, p in ipairs(mm.at_ports) do
+			if p ~= primary_dev then add(p) end
+		end
+	end
+
+	-- Standard fallback order (skip ttyACM1 which is Intel XMM trace port)
+	for _, p in ipairs({ "/dev/ttyUSB3", "/dev/ttyUSB2", "/dev/ttyACM2", "/dev/ttyACM0", "/dev/ttyUSB1", "/dev/ttyUSB0" }) do
+		if p ~= primary_dev then add(p) end
+	end
+
+	-- Last resort: primary port itself
+	if primary_dev then add(primary_dev) end
+
+	for _, p in ipairs(candidates) do
+		local resp = at_cmd(p, "ATI", 2)
+		if resp:match("OK") or resp:match("Quectel") or resp:match("Fibocom") or resp:match("Dell") or resp:match("Intel") or resp:match("Foxconn") or resp:match("DW5821") or resp:match("T77W968") or resp:match("L860") or resp:match("EC20") then
+			return p, resp
+		end
+	end
+	return nil, nil
+end
+
+local function identify_card_from_text(s)
+	if not s then return nil end
+	local u = s:upper()
+	if u:match("EC20") or u:match("EC25") or u:match("QUECTEL") then
+		return "ec20f"
+	elseif u:match("DW5829") or u:match("DW5821") or u:match("T77W968") or u:match("DELL") or u:match("FOXCONN") then
+		return "dw5829"
+	elseif u:match("L860") or u:match("FIBOCOM") or u:match("XMM7560") then
+		return "l860"
+	end
+	return nil
+end
+
+local function parse_csq(out, sig)
+	local rssi_idx, ber = (out or ""):match("%+CSQ:%s*(%d+)%s*,%s*(%d+)")
+	rssi_idx = tonumber(rssi_idx)
+	if rssi_idx and rssi_idx >= 0 and rssi_idx <= 31 then
+		sig.csq = rssi_idx
+		if not sig.rssi then
+			sig.rssi = -113 + (2 * rssi_idx)
+		end
+	end
+	if ber and tonumber(ber) and tonumber(ber) ~= 99 then
+		sig.ber = tonumber(ber)
+	end
+end
+
+local function parse_cesq(out, sig)
+	local line = (out or ""):match("%+CESQ:%s*([^\n]+)")
+	if not line then return end
+	local f = parse_csv_fields(line)
+	if #f >= 6 then
+		local rsrq_idx = tonumber(f[5])
+		local rsrp_idx = tonumber(f[6])
+		if rsrq_idx and rsrq_idx >= 0 and rsrq_idx <= 34 and not sig.rsrq then
+			sig.rsrq = round1((rsrq_idx / 2) - 20)
+		end
+		if rsrp_idx and rsrp_idx >= 0 and rsrp_idx <= 97 and not sig.rsrp then
+			sig.rsrp = rsrp_idx - 141
+		end
+	end
+end
+
+local function parse_cops(out, cell)
+	local line = (out or ""):match("%+COPS:%s*([^\n]+)")
+	if not line then return end
+	local f = parse_csv_fields(line)
+	if f[3] and f[3] ~= "" then
+		cell.operator = f[3]
+	end
+	if f[4] then
+		local rat = act_to_rat(f[4])
+		if rat and not cell.rat then cell.rat = rat end
+	end
+end
+
+local function parse_ati(out, hw)
+	local lines = clean_at_lines(out)
+	for _, l in ipairs(lines) do
+		local rev = l:match("^Revision:%s*(.+)")
+		if rev then
+			hw.firmware = trim(rev)
+		elseif not hw.manufacturer and (l:match("Quectel") or l:match("Fibocom") or l:match("Dell") or l:match("Foxconn") or l:match("Intel") or l:match("QUALCOMM")) then
+			hw.manufacturer = l
+		elseif not hw.model and (l:match("EC20") or l:match("EC25") or l:match("L860") or l:match("DW5821") or l:match("T77W968")) then
+			hw.model = l
+		end
+	end
+end
+
+local function parse_imei(out, hw)
+	local imei = (out or ""):match("(%d%d%d%d%d%d%d%d%d%d%d%d%d%d%d)")
+	if imei then hw.imei = imei end
+end
+
+local function parse_iccid(out, hw)
+	local iccid = (out or ""):match("(%d%d%d%d%d%d%d%d%d%d%d%d%d%d%d%d%d?%d?%d?%d?)")
+	if iccid and #iccid >= 18 then hw.iccid = iccid end
+end
+
+local function compute_signal_quality(sig)
+	local pct = nil
+	if sig.rsrp then
+		-- LTE RSRP: -120 dBm = 0%, -80 dBm = 100%
+		pct = math.floor(((sig.rsrp + 120) / 40) * 100 + 0.5)
+	elseif sig.rssi then
+		pct = math.floor(((sig.rssi + 113) / 62) * 100 + 0.5)
+	elseif sig.csq then
+		pct = math.floor((sig.csq / 31) * 100 + 0.5)
+	end
+	if pct then
+		if pct < 0 then pct = 0 end
+		if pct > 100 then pct = 100 end
+		sig.percent = pct
+		if pct >= 80 then sig.bars = 5
+		elseif pct >= 60 then sig.bars = 4
+		elseif pct >= 40 then sig.bars = 3
+		elseif pct >= 20 then sig.bars = 2
+		elseif pct >= 5 then sig.bars = 1
+		else sig.bars = 0 end
+	else
+		sig.percent = 0
+		sig.bars = 0
+	end
+	if sig.bars == 5 then sig.quality = "Rất tốt"
+	elseif sig.bars == 4 then sig.quality = "Tốt"
+	elseif sig.bars == 3 then sig.quality = "Khá"
+	elseif sig.bars == 2 then sig.quality = "Trung bình"
+	elseif sig.bars == 1 then sig.quality = "Yếu"
+	else sig.quality = "Không có sóng" end
+end
+
+local function set_cell_id_from_hex(cell, hex_str)
+	if not hex_str or hex_str == "" or hex_str == "-" then return end
+	local clean = hex_str:gsub("^0x", ""):gsub("^0X", "")
+	local dec = tonumber(clean, 16)
+	if dec then
+		cell.cell_id_hex = clean:upper()
+		cell.cell_id_dec = dec
+		if cell.rat and cell.rat:match("LTE") then
+			cell.enb_id = math.floor(dec / 256)
+			cell.sector_id = dec % 256
+		end
+	end
+end
+
+local function get_mmcli_extra(mm, sig, cell)
+	if not mm or not mm.index then return end
+	local sraw = run_cmd("timeout 3 mmcli -m " .. mm.index .. " --signal-get -J 2>/dev/null")
+	local sok, sdata = pcall(json.parse, sraw)
+	if sok and type(sdata) == "table" and sdata.modem and sdata.modem.signal then
+		local ref = sdata.modem.signal.refresh
+		if type(ref) == "table" and tonumber(ref.rate) == 0 then
+			os.execute("timeout 3 mmcli -m " .. mm.index .. " --signal-setup=5 >/dev/null 2>&1")
+			if ok_nx and nixio and nixio.nanosleep then
+				nixio.nanosleep(0, 400000000)
+			else
+				os.execute("sleep 1")
+			end
+			sraw = run_cmd("timeout 3 mmcli -m " .. mm.index .. " --signal-get -J 2>/dev/null")
+			sok, sdata = pcall(json.parse, sraw)
+		end
+	end
+	if sok and type(sdata) == "table" and sdata.modem and sdata.modem.signal then
+		local lte = sdata.modem.signal.lte or {}
+		local nr = sdata.modem.signal["5g"] or sdata.modem.signal.nr5g or {}
+		local umts = sdata.modem.signal.umts or {}
+		local src = ((lte.rsrp and lte.rsrp ~= "--") or (lte.rssi and lte.rssi ~= "--")) and lte
+			or (((nr.rsrp and nr.rsrp ~= "--") or (nr.rssi and nr.rssi ~= "--")) and nr or umts)
+		if not sig.rsrp and tonumber(src.rsrp) then sig.rsrp = round1(tonumber(src.rsrp)) end
+		if not sig.rsrq and tonumber(src.rsrq) then sig.rsrq = round1(tonumber(src.rsrq)) end
+		if not sig.rssi and tonumber(src.rssi) then sig.rssi = round1(tonumber(src.rssi)) end
+		if not sig.sinr and tonumber(src.snr) then sig.sinr = round1(tonumber(src.snr)) end
+	end
+	if not cell.operator and mm.operator_name then cell.operator = mm.operator_name end
+	if not cell.plmn and mm.operator_code then cell.plmn = mm.operator_code end
+	if not cell.rat and mm.access_tech then cell.rat = mm.access_tech end
+	if not cell.cell_id_hex or not cell.tac_hex then
+		local lraw = run_cmd("timeout 3 mmcli -m " .. mm.index .. " --location-get -J 2>/dev/null")
+		local lok, ldata = pcall(json.parse, lraw)
+		local loc3 = lok and type(ldata) == "table" and ldata.modem and ldata.modem.location and ldata.modem.location["3gpp"]
+		if type(loc3) == "table" then
+			local mcc = loc3.mcc
+			local mnc = loc3.mnc
+			if mcc and mcc ~= "--" and mcc ~= "" and mnc and mnc ~= "--" and mnc ~= "" then
+				cell.mcc = cell.mcc or tostring(mcc)
+				cell.mnc = cell.mnc or tostring(mnc)
+				cell.plmn = cell.plmn or (tostring(mcc) .. tostring(mnc))
+			end
+			local tac = loc3.tac and tostring(loc3.tac):upper() or nil
+			if not cell.tac_hex and tac and tac ~= "--" and tac ~= "" and tac ~= "FFFF" and tac ~= "FFFE" then
+				local tac_dec = tonumber(tac, 16)
+				if tac_dec and tac_dec > 0 and tac_dec < 0xFFFE then
+					local clean_tac = tac:gsub("^0+", "")
+					cell.tac_hex = clean_tac ~= "" and clean_tac or "0"
+					cell.tac_dec = tac_dec
+				end
+			end
+			local cid = loc3.cid and tostring(loc3.cid):upper() or nil
+			if not cell.cell_id_hex and cid and cid ~= "--" and cid ~= "" and cid ~= "FFFFFFFF" then
+				set_cell_id_from_hex(cell, cid)
+			end
+		end
+	end
+end
+
+local function decode_lte_band_mask(hex_str)
+	local bands = {}
+	if not hex_str or hex_str == "" then return bands end
+	local clean = trim(hex_str):gsub("^0x", ""):gsub("^0X", ""):lower()
+	local len = #clean
+	for i = len, 1, -1 do
+		local nibble = tonumber(clean:sub(i, i), 16)
+		if nibble then
+			local base = (len - i) * 4
+			for bit = 0, 3 do
+				if math.floor(nibble / (2 ^ bit)) % 2 == 1 then
+					local b = base + bit + 1
+					if b <= 64 then
+						bands[#bands + 1] = b
+					end
+				end
+			end
+		end
+	end
+	return bands
+end
+
+local function collect_ec20f(port, ati_resp, data, force_fresh)
+	local raw = data.raw
+	local sig = data.signal
+	local cell = data.cell
+	local hw = data.hardware
+	local temps = data.temps
+	local net = data.network
+	local neighbors = data.neighbors
+	local ec20 = data.ec20
+
+	-- Dynamic batch: 1 single atinout call for live signal/cell/temps/IP
+	local dyn = at_batch(port, {
+		"AT+CSQ",
+		"AT+QCSQ",
+		'AT+QENG="servingcell"',
+		"AT+QTEMP",
+		"AT+CBC",
+		"AT+CGPADDR=1",
+	}, 3)
+
+	local csq = dyn[1] or ""
+	local qcsq = dyn[2] or ""
+	local qeng = dyn[3] or ""
+	local qeng_nb = ""
+	local qtemp = dyn[4] or ""
+	local cbc = dyn[5] or ""
+	local cgpaddr = dyn[6] or ""
+
+	-- Static batch: cached 60s (refreshed on ?fresh=1 or cache miss)
+	local st_cache = nil
+	if not force_fresh then
+		local raw_sc = read_file(STATIC_CACHE_FILE)
+		if raw_sc then
+			local ok_sc, parsed = pcall(json.parse, raw_sc)
+			if ok_sc and type(parsed) == "table" and parsed.card == "ec20f" and parsed.ts and (os.time() - parsed.ts) < STATIC_CACHE_TTL then
+				st_cache = parsed
+			end
+		end
+	end
+
+	local ati, cgsn, qccid, cimi, cpin, qspn, cops, qnw, nwscan, usbnet, bandcfg
+	if st_cache then
+		ati = st_cache.ati or ""
+		cgsn = st_cache.cgsn or ""
+		qccid = st_cache.qccid or ""
+		cimi = st_cache.cimi or ""
+		cpin = st_cache.cpin or ""
+		qspn = st_cache.qspn or ""
+		cops = st_cache.cops or ""
+		qnw = st_cache.qnw or ""
+		nwscan = st_cache.nwscan or ""
+		usbnet = st_cache.usbnet or ""
+		bandcfg = st_cache.bandcfg or ""
+	else
+		local st = at_batch(port, {
+			"ATI",
+			"AT+CGSN",
+			"AT+QCCID",
+			"AT+CIMI",
+			"AT+CPIN?",
+			"AT+QSPN",
+			"AT+COPS?",
+			"AT+QNWINFO",
+			'AT+QCFG="nwscanmode"',
+			'AT+QCFG="usbnet"',
+			'AT+QCFG="band"',
+		}, 4)
+		ati = st[1] or ati_resp or ""
+		cgsn = st[2] or ""
+		qccid = st[3] or ""
+		cimi = st[4] or ""
+		cpin = st[5] or ""
+		qspn = st[6] or ""
+		cops = st[7] or ""
+		qnw = st[8] or ""
+		nwscan = st[9] or ""
+		usbnet = st[10] or ""
+		bandcfg = st[11] or ""
+		write_file(STATIC_CACHE_FILE, json.stringify({
+			card = "ec20f",
+			ts = os.time(),
+			ati = ati,
+			cgsn = cgsn,
+			qccid = qccid,
+			cimi = cimi,
+			cpin = cpin,
+			qspn = qspn,
+			cops = cops,
+			qnw = qnw,
+			nwscan = nwscan,
+			usbnet = usbnet,
+			bandcfg = bandcfg,
+		}, false))
+	end
+
+	raw.ati = trim(ati)
+	raw.csq = trim(csq)
+	raw.cops = trim(cops)
+	raw.qspn = trim(qspn)
+	raw.qnwinfo = trim(qnw)
+	raw.qeng = trim(qeng)
+	raw.qeng_neighbourcell = trim(qeng_nb)
+	raw.qcsq = trim(qcsq)
+	raw.qtemp = trim(qtemp)
+	raw.cpin = trim(cpin)
+	raw.cbc = trim(cbc)
+	raw.cgpaddr = trim(cgpaddr)
+	raw.nwscanmode = trim(nwscan)
+	raw.usbnet = trim(usbnet)
+	raw.band = trim(bandcfg)
+
+	parse_ati(ati, hw)
+	parse_imei(cgsn, hw)
+	parse_iccid(qccid, hw)
+	parse_csq(csq, sig)
+	parse_cops(cops, cell)
+
+	-- AT+CPIN? -> +CPIN: READY
+	local sim_st = cpin:match("%+CPIN:%s*([^\r\n]+)")
+	if sim_st then hw.sim_status = trim(sim_st) end
+
+	-- AT+QSPN: "VinaPhone","VinaPhone","VINAPHONE",0,"45202"
+	local qspn_line = qspn:match("%+QSPN:%s*([^\n]+)")
+	if qspn_line then
+		local f = parse_csv_fields(qspn_line)
+		if f[1] and f[1] ~= "" then cell.operator = f[1] end
+		if f[5] and f[5] ~= "" and not cell.plmn then cell.plmn = f[5] end
+	end
+
+	-- AT+CBC: 0,13,3571
+	local mv_str = cbc:match("%+CBC:%s*%d+%s*,%s*%d+%s*,%s*(%d+)")
+	if mv_str then
+		local mv = tonumber(mv_str)
+		if mv then
+			hw.voltage_mv = mv
+			hw.voltage_v = math.floor((mv / 1000) * 100 + 0.5) / 100
+		end
+	end
+
+	-- AT+CIMI -> 15-digit IMSI
+	local imsi = cimi:match("(%d%d%d%d%d%d%d%d%d%d%d%d%d%d%d)")
+	if imsi then hw.imsi = imsi end
+
+	-- AT+CGPADDR=1 -> extract first IPv4
+	local modem_ip = cgpaddr:match("(%d+%.%d+%.%d+%.%d+)")
+	if modem_ip and modem_ip ~= "0.0.0.0" then
+		net.modem_ip = modem_ip
+	end
+
+	-- AT+QCFG="nwscanmode"
+	local scan_val = nwscan:match('%+QCFG:%s*"nwscanmode"%s*,%s*(%d+)')
+	if scan_val then
+		local n = tonumber(scan_val)
+		local labels = {
+			[0] = "Auto",
+			[1] = "GSM Only",
+			[2] = "WCDMA Only",
+			[3] = "LTE Only",
+		}
+		ec20.nwscanmode = n
+		ec20.nwscanmode_label = labels[n] or tostring(n)
+	end
+
+	-- AT+QCFG="usbnet"
+	local usb_val = usbnet:match('%+QCFG:%s*"usbnet"%s*,%s*(%d+)')
+	if usb_val then
+		local n = tonumber(usb_val)
+		local labels = {
+			[0] = "RMNET (QMI)",
+			[1] = "ECM",
+			[2] = "MBIM",
+		}
+		ec20.usbnet = n
+		ec20.usbnet_label = labels[n] or tostring(n)
+	end
+
+	-- AT+QCFG="band" -> +QCFG: "band",0x493,0x1e200000095,0x21
+	local band_line = bandcfg:match('%+QCFG:%s*"band"%s*,%s*([^\n]+)')
+	if band_line then
+		local f = parse_csv_fields(band_line)
+		ec20.band_gsm = f[1]
+		ec20.band_lte = f[2]
+		ec20.band_tds = f[3]
+		ec20.lte_bands = decode_lte_band_mask(f[2])
+	end
+
+	-- AT+QENG="neighbourcell"
+	for line in (qeng_nb or ""):gmatch("[^\n]+") do
+		local nb_body = line:match("%+QENG:%s*(.+)")
+		if nb_body then
+			local f = parse_csv_fields(nb_body)
+			local tag = f[1] or ""
+			if tag:match("^neighbourcell") then
+				local kind = tag:match("inter") and "inter" or (tag:match("intra") and "intra" or tag)
+				local tech = f[2]
+				if tech == "LTE" then
+					neighbors[#neighbors + 1] = {
+						kind = kind,
+						rat = tech,
+						earfcn = tonumber(f[3]),
+						pci = tonumber(f[4]),
+						rsrq = tonumber(f[5]),
+						rsrp = tonumber(f[6]),
+						rssi = tonumber(f[7]),
+						sinr = tonumber(f[8]),
+					}
+				elseif tech == "WCDMA" then
+					neighbors[#neighbors + 1] = {
+						kind = (kind == "neighbourcell") and "inter-RAT" or kind,
+						rat = tech,
+						earfcn = tonumber(f[3]),
+						pci = nil,
+						rsrp = nil,
+						rsrq = nil,
+					}
+				end
+			end
+		end
+	end
+
+	-- AT+QNWINFO: "FDD LTE","45202","LTE BAND 3",1300
+	local nw_line = qnw:match("%+QNWINFO:%s*([^\n]+)")
+	if nw_line then
+		local f = parse_csv_fields(nw_line)
+		if f[1] and f[1] ~= "" then cell.rat = f[1] end
+		if f[2] and f[2] ~= "" then cell.plmn = f[2] end
+		if f[3] and f[3] ~= "" then cell.band = f[3] end
+		if f[4] and tonumber(f[4]) then cell.earfcn = tonumber(f[4]) end
+	end
+
+	-- AT+QENG="servingcell"
+	local eng_line = qeng:match('%+QENG:%s*"servingcell",([^\n]+)')
+	if eng_line then
+		local f = parse_csv_fields(eng_line)
+		cell.reg_state = f[1]
+		local tech = f[2]
+		if tech == "LTE" then
+			local duplex = f[3] or ""
+			cell.rat = duplex ~= "" and (duplex .. " LTE") or "LTE"
+			cell.duplex = duplex
+			local mcc, mnc = f[4], f[5]
+			if mcc and mnc and mcc ~= "-" then
+				cell.mcc = mcc
+				cell.mnc = mnc
+				cell.plmn = mcc .. mnc
+			end
+			set_cell_id_from_hex(cell, f[6])
+			cell.pci = tonumber(f[7])
+			cell.earfcn = tonumber(f[8]) or cell.earfcn
+			if f[9] and f[9] ~= "-" then
+				cell.band_num = tonumber(f[9])
+				cell.band = "LTE BAND " .. f[9]
+			end
+			cell.ul_bw_mhz = quectel_bw_mhz(f[10])
+			cell.dl_bw_mhz = quectel_bw_mhz(f[11])
+			if cell.dl_bw_mhz then
+				cell.bandwidth = tostring(cell.dl_bw_mhz) .. " MHz"
+			end
+			if f[12] and f[12] ~= "-" then
+				cell.tac_hex = f[12]:upper()
+				cell.tac_dec = tonumber(f[12], 16)
+			end
+			sig.rsrp = tonumber(f[13])
+			sig.rsrq = tonumber(f[14])
+			sig.rssi = tonumber(f[15])
+			sig.sinr = tonumber(f[16])
+		elseif tech == "WCDMA" then
+			cell.rat = "WCDMA"
+			if f[3] and f[4] then
+				cell.mcc = f[3]
+				cell.mnc = f[4]
+				cell.plmn = f[3] .. f[4]
+			end
+			if f[5] and f[5] ~= "-" then cell.tac_hex = f[5]:upper() end
+			set_cell_id_from_hex(cell, f[6])
+			cell.earfcn = tonumber(f[7])
+			cell.pci = tonumber(f[8])
+			sig.rsrp = tonumber(f[10]) -- RSCP
+			sig.rsrq = tonumber(f[11]) -- Ec/Io
+		elseif tech == "GSM" then
+			cell.rat = "GSM"
+			if f[3] and f[4] then
+				cell.mcc = f[3]
+				cell.mnc = f[4]
+				cell.plmn = f[3] .. f[4]
+			end
+			if f[5] and f[5] ~= "-" then cell.tac_hex = f[5]:upper() end
+			set_cell_id_from_hex(cell, f[6])
+			cell.earfcn = tonumber(f[8])
+			sig.rssi = tonumber(f[10])
+		end
+	end
+
+	-- AT+QCSQ: "LTE",64,-100,129,-12
+	local qcsq_line = qcsq:match("%+QCSQ:%s*([^\n]+)")
+	if qcsq_line then
+		local f = parse_csv_fields(qcsq_line)
+		local sys = f[1]
+		if sys == "LTE" then
+			local rssi_v = tonumber(f[2])
+			local rsrp_v = tonumber(f[3])
+			local sinr_raw = tonumber(f[4])
+			local rsrq_v = tonumber(f[5])
+			if rssi_v and rssi_v ~= 255 then
+				if rssi_v > 0 then rssi_v = -rssi_v end
+				sig.rssi = sig.rssi or rssi_v
+			end
+			if rsrp_v and not sig.rsrp then
+				sig.rsrp = rsrp_v
+			end
+			if sinr_raw and sinr_raw >= 0 and sinr_raw <= 250 then
+				-- Quectel SINR formula: (raw * 0.2) - 20 dB
+				sig.sinr = round1((sinr_raw * 0.2) - 20)
+				sig.sinr_raw = sinr_raw
+			end
+			if rsrq_v and not sig.rsrq then
+				sig.rsrq = rsrq_v
+			end
+		end
+	end
+
+	-- AT+QTEMP: pmic,xo,pa
+	local temp_line = qtemp:match("%+QTEMP:%s*([^\n]+)")
+	if temp_line then
+		local f = parse_csv_fields(temp_line)
+		local labels = { "PMIC", "XO", "PA" }
+		for i = 1, #f do
+			local v = tonumber(f[i])
+			if v then
+				temps[#temps + 1] = {
+					label = labels[i] or ("Zone " .. i),
+					value = v,
+				}
+			end
+		end
+	end
+end
+
+local function collect_dw5829(port, ati_resp, mm, data, force_fresh)
+	local raw = data.raw
+	local sig = data.signal
+	local cell = data.cell
+	local hw = data.hardware
+	local net = data.network
+	local ca = data.ca_carriers
+	local temps = data.temps
+
+	mm = mm or get_mmcli_info()
+	local mm_owns_port = false
+	if mm and mm.index then
+		if mm.primary_port == "cdc-wdm0" then
+			mm_owns_port = true
+		elseif port and mm.at_ports then
+			for _, ap in ipairs(mm.at_ports) do
+				if ap == port then
+					mm_owns_port = true
+					break
+				end
+			end
+		end
+	end
+
+	-- Prefer ModemManager MBIM extended telemetry when MM owns the modem/AT port
+	if mm and mm_owns_port then
+		data.mode = "MMCLI"
+		hw.manufacturer = hw.manufacturer or mm.manufacturer
+		hw.model = hw.model or mm.model or "DW5829e Snapdragon X20 LTE"
+		hw.firmware = hw.firmware or mm.revision
+		hw.imei = hw.imei or mm.imei
+		hw.phone = hw.phone or mm.own_number
+		hw.mm_state = hw.mm_state or mm.state
+		cell.operator = cell.operator or mm.operator_name
+		cell.plmn = cell.plmn or mm.operator_code
+		cell.rat = cell.rat or mm.access_tech
+		data.dw5829 = {
+			lte_bands = mm.lte_bands or {},
+		}
+		get_mmcli_extra(mm, sig, cell)
+		if not sig.rsrp and not sig.rssi and mm.signal_percent and mm.signal_percent > 0 then
+			sig.mm_percent = mm.signal_percent
+		end
+		return
+	end
+
+	if port then
+		local dev_name = port:match("([^/]+)$") or "tty"
+		local dead_marker = "/tmp/wwan_tty_dead_" .. dev_name
+		local dead_ts = tonumber(trim(read_file(dead_marker) or "")) or 0
+		local skip_at = (not force_fresh) and dead_ts > 0 and (os.time() - dead_ts) < 30
+
+		local csq, dbg, cainfo, temp = "", "", "", ""
+		if not skip_at then
+			-- Dynamic batch: 1 single atinout call (AT+CGSN hangs on DW5829e, NEVER call it)
+			local dyn = at_batch(port, {
+				"AT+CSQ",
+				"AT^DEBUG?",
+				"AT^CA_INFO?",
+				"AT^TEMP?",
+			}, 2)
+			csq = dyn[1] or ""
+			dbg = dyn[2] or ""
+			cainfo = dyn[3] or ""
+			temp = dyn[4] or ""
+			if csq == "" and dbg == "" then
+				-- Port is frozen/unresponsive; trip 30s circuit breaker so uhttpd stays fast
+				write_file(dead_marker, tostring(os.time()))
+				skip_at = true
+			else
+				os.remove(dead_marker)
+			end
+		end
+
+		-- Static batch: cached 60s
+		local st_cache = nil
+		if not force_fresh or skip_at then
+			local raw_sc = read_file(STATIC_CACHE_FILE)
+			if raw_sc then
+				local ok_sc, parsed = pcall(json.parse, raw_sc)
+				if ok_sc and type(parsed) == "table" and parsed.card == "dw5829" and parsed.ts and (os.time() - parsed.ts) < STATIC_CACHE_TTL then
+					st_cache = parsed
+				end
+			end
+		end
+
+		local ati, cpin, cops, iccid_out, cimi, slmode, bandpref = "", "", "", "", "", "", ""
+		if st_cache then
+			ati = st_cache.ati or ""
+			cpin = st_cache.cpin or ""
+			cops = st_cache.cops or ""
+			iccid_out = st_cache.iccid or ""
+			cimi = st_cache.cimi or ""
+			slmode = st_cache.slmode or ""
+			bandpref = st_cache.bandpref or ""
+		elseif not skip_at then
+			local st = at_batch(port, {
+				"ATI",
+				"AT+CPIN?",
+				"AT+COPS?",
+				"AT+ICCID",
+				"AT+CIMI",
+				"AT^SLMODE?",
+				"AT^BAND_PREF_EXT?",
+			}, 2)
+			ati = st[1] or ati_resp or ""
+			cpin = st[2] or ""
+			cops = st[3] or ""
+			iccid_out = st[4] or ""
+			cimi = st[5] or ""
+			slmode = st[6] or ""
+			bandpref = st[7] or ""
+			if ati ~= "" or cops ~= "" then
+				write_file(STATIC_CACHE_FILE, json.stringify({
+					card = "dw5829",
+					ts = os.time(),
+					ati = ati,
+					cpin = cpin,
+					cops = cops,
+					iccid = iccid_out,
+					cimi = cimi,
+					slmode = slmode,
+					bandpref = bandpref,
+				}, false))
+			end
+		end
+
+		raw.ati = trim(ati)
+		raw.csq = trim(csq)
+		raw.cops = trim(cops)
+		raw.debug = trim(dbg)
+		raw.ca_info = trim(cainfo)
+		raw.temp = trim(temp)
+		raw.slmode = trim(slmode)
+		raw.band_pref = trim(bandpref)
+
+		-- Parse ATI (Manufacturer: DELL / Revision: T77W968... / IMEI: 0158...)
+		for line in (ati or ""):gmatch("[^\n]+") do
+			local l = trim(line)
+			local mfg = l:match("^Manufacturer:%s*(.+)")
+			if mfg then hw.manufacturer = trim(mfg) end
+			local rev = l:match("^Revision:%s*(.+)")
+			if rev then hw.firmware = trim(rev):match("^(%S+)") or trim(rev) end
+			local im = l:match("^IMEI:%s*(%d+)")
+			if im then hw.imei = im end
+		end
+		hw.model = hw.model or "DW5829e Snapdragon X20 LTE"
+
+		local sim_st = cpin:match("%+CPIN:%s*([^\r\n]+)")
+		if sim_st then hw.sim_status = trim(sim_st) end
+		parse_iccid(iccid_out, hw)
+		local imsi_m = cimi:match("(%d%d%d%d%d%d%d%d%d%d%d%d%d%d%d)")
+		if imsi_m then hw.imsi = imsi_m end
+
+		parse_csq(csq, sig)
+		parse_cops(cops, cell)
+		if cell.operator then
+			cell.operator = cell.operator:gsub("^(%S+)%s+%S+$", "%1")
+		end
+
+		-- Parse AT^DEBUG? (authoritative DW5829e telemetry)
+		for line in (dbg or ""):gmatch("[^\n]+") do
+			local l = trim(line)
+			local rat = l:match("^RAT:%s*(.+)")
+			if rat then cell.rat = trim(rat) end
+			local dl_e = l:match("^EARFCN%(DL/UL%):%s*(%d+)")
+			if dl_e then cell.earfcn = tonumber(dl_e) end
+			local b_num = l:match("^BAND:%s*(%d+)")
+			if b_num then
+				cell.band_num = tonumber(b_num)
+				cell.band = "LTE BAND " .. b_num
+			end
+			local bw = l:match("^BW:%s*([%d%.]+)")
+			if bw then
+				cell.dl_bw_mhz = tonumber(bw)
+				cell.bandwidth = tostring(tonumber(bw)) .. " MHz"
+			end
+			local mcc, mnc = l:match("^PLMN:%s*(%d+)%s+(%d+)")
+			if mcc and mnc then
+				cell.mcc = mcc
+				cell.mnc = mnc
+				cell.plmn = mcc .. mnc
+			end
+			local tac_dec = l:match("^TAC:%s*(%d+)")
+			if tac_dec then
+				local tn = tonumber(tac_dec)
+				if tn then
+					cell.tac_dec = tn
+					cell.tac_hex = string.format("%X", tn)
+				end
+			end
+			-- eNB ID(PCI): 117091-3(286)
+			local enb_s, sec_s, pci_s = l:match("^eNB ID%(PCI%):%s*(%d+)%-(%d+)%((%d+)%)")
+			if enb_s then
+				cell.enb_id = tonumber(enb_s)
+				cell.sector_id = tonumber(sec_s)
+				cell.pci = tonumber(pci_s)
+				cell.cell_id_dec = cell.enb_id * 256 + cell.sector_id
+				cell.cell_id_hex = string.format("%X", cell.cell_id_dec)
+			end
+			local rsrp = l:match("^RSRP:%s*([%-]?[%d%.]+)%s*dBm")
+			if rsrp then sig.rsrp = round1(tonumber(rsrp)) end
+			local rsrq = l:match("^RSRQ:%s*([%-]?[%d%.]+)%s*dB")
+			if rsrq then sig.rsrq = round1(tonumber(rsrq)) end
+			local rssi = l:match("^RSSI:%s*([%-]?[%d%.]+)%s*dBm")
+			if rssi then sig.rssi = round1(tonumber(rssi)) end
+			local snr = l:match("^RS%-SNR:%s*([%-]?[%d%.]+)%s*dB")
+			if snr then sig.sinr = round1(tonumber(snr)) end
+			local status_s = l:match("^STATUS:%s*(.+)")
+			if status_s then cell.reg_state = trim(status_s) end
+			local ip_s = l:match("^IP:%s*(%d+%.%d+%.%d+%.%d+)")
+			if ip_s and ip_s ~= "0.0.0.0" then net.modem_ip = ip_s end
+		end
+
+		-- Parse AT^CA_INFO?: PCC info: Band is LTE_B3, Band_width is 20.0 MHz
+		for line in (cainfo or ""):gmatch("[^\n]+") do
+			local role, bnum, bwm = line:match("^(PCC)%s+info:%s*Band%s+is%s+LTE_B(%d+),%s*Band_width%s+is%s+([%d%.]+)")
+			if not role then
+				role, bnum, bwm = line:match("^(SCC%d*)%s+info:%s*Band%s+is%s+LTE_B(%d+),%s*Band_width%s+is%s+([%d%.]+)")
+			end
+			if role and bnum then
+				ca[#ca + 1] = {
+					role = role,
+					band = "B" .. bnum,
+					bandwidth = tostring(tonumber(bwm) or bwm) .. " MHz",
+					earfcn = (role == "PCC") and cell.earfcn or nil,
+					pci = (role == "PCC") and cell.pci or nil,
+				}
+			end
+		end
+		if #ca > 1 then
+			cell.rat = "LTE-A (" .. #ca .. "CA)"
+		end
+
+		-- Parse AT^TEMP?: PA: 38C / TSENS: 40C (put TSENS first so hero shows chip temp)
+		local tsens_v = temp:match("TSENS:%s*([%-]?%d+)C")
+		local pa_v = temp:match("PA:%s*([%-]?%d+)C")
+		if tsens_v then temps[#temps + 1] = { label = "TSENS", value = tonumber(tsens_v) } end
+		if pa_v then temps[#temps + 1] = { label = "PA", value = tonumber(pa_v) } end
+
+		-- Parse AT^BAND_PREF_EXT? -> LTE,Enable Bands :1,2,3,...
+		local lte_line = bandpref:match("LTE,Enable Bands%s*:%s*([%d,%s]+)")
+		local lte_bands = {}
+		if lte_line then
+			local seen_b = {}
+			for bs in lte_line:gmatch("(%d+)") do
+				local bn = tonumber(bs)
+				if bn and bn >= 1 and bn <= 66 and not seen_b[bn] then
+					seen_b[bn] = true
+					lte_bands[#lte_bands + 1] = bn
+				end
+			end
+			table.sort(lte_bands)
+		end
+		local sl_num, sl_lbl = slmode:match("%^SLMODE:%s*%d+%s*,%s*(%d+)%-?([^\r\n]*)")
+		data.dw5829 = {
+			lte_bands = lte_bands,
+			slmode = sl_num and tonumber(sl_num) or nil,
+			slmode_label = sl_lbl and trim(sl_lbl) or nil,
+		}
+	end
+
+	-- Fallback via mmcli only if AT gave no signal (e.g., DW5829e AT port frozen)
+	if not sig.rsrp and not sig.rssi then
+		mm = mm or get_mmcli_info()
+		if mm then
+			hw.manufacturer = hw.manufacturer or mm.manufacturer
+			hw.model = hw.model or mm.model
+			hw.firmware = hw.firmware or mm.revision
+			hw.imei = hw.imei or mm.imei
+			hw.mm_state = hw.mm_state or mm.state
+			data.mode = "MMCLI"
+			get_mmcli_extra(mm, sig, cell)
+			if not sig.rsrp and not sig.rssi and mm.signal_percent and mm.signal_percent > 0 then
+				sig.mm_percent = mm.signal_percent
+			end
+			if mm.index and (not data.dw5829 or not data.dw5829.lte_bands or #data.dw5829.lte_bands == 0) then
+				local jraw = run_cmd("timeout 3 mmcli -m " .. mm.index .. " -J 2>/dev/null")
+				local jok, jd = pcall(json.parse, jraw)
+				if jok and type(jd) == "table" and jd.modem and jd.modem.generic then
+					local g = jd.modem.generic
+					if type(g["current-bands"]) == "table" then
+						local lbs = {}
+						for _, bname in ipairs(g["current-bands"]) do
+							local bn = tostring(bname):match("^eutran%-(%d+)$")
+							if bn then lbs[#lbs + 1] = tonumber(bn) end
+						end
+						table.sort(lbs)
+						data.dw5829 = data.dw5829 or {}
+						data.dw5829.lte_bands = lbs
+					end
+					if type(g["access-technologies"]) == "table" and g["access-technologies"][1] then
+						cell.rat = cell.rat or tostring(g["access-technologies"][1]):upper()
+					end
+				end
+			end
+		end
+	end
+end
+
+local function decode_l860_rsrp(v)
+	local n = tonumber(v)
+	if not n or n == 255 or n == 99 then return nil end
+	if n < 0 then return n end
+	if n <= 97 then return n - 141 end
+	return nil
+end
+
+local function decode_l860_rsrq(v)
+	local n = tonumber(v)
+	if not n or n == 255 or n == 99 then return nil end
+	if n < 0 then return round1(n) end
+	if n <= 34 then return round1((n / 2) - 20) end
+	return nil
+end
+
+local function decode_l860_sinr(v)
+	local n = tonumber(v)
+	if not n or n == 255 or n == 99 then return nil end
+	if n < 0 then return round1(n) end
+	if n <= 250 then return round1((n / 2) - 23.5) end
+	return nil
+end
+
+local function collect_l860(port, ati_resp, mm, data, force_fresh)
+	local raw = data.raw
+	local sig = data.signal
+	local cell = data.cell
+	local hw = data.hardware
+	local ca = data.ca_carriers
+	local temps = data.temps
+
+	if port then
+		-- Dynamic batch: 1 single atinout call for live signal, serving cell, CA/band, idle cell info, temperature
+		local dyn = at_batch(port, {
+			"AT+CSQ",
+			"AT+XCESQ?",
+			"AT+XMCI=1",
+			"AT+XLEC?",
+			"AT+XCCINFO?",
+			"AT+MTSM=1",
+		}, 4)
+
+		local csq = dyn[1] or ""
+		local xcesq = dyn[2] or ""
+		local xmci = dyn[3] or ""
+		local xlec = dyn[4] or ""
+		local xcc = dyn[5] or ""
+		local mtsm = dyn[6] or ""
+
+		-- Static batch: cached 60s
+		local st_cache = nil
+		if not force_fresh then
+			local raw_sc = read_file(STATIC_CACHE_FILE)
+			if raw_sc then
+				local ok_sc, parsed = pcall(json.parse, raw_sc)
+				if ok_sc and type(parsed) == "table" and parsed.card == "l860" and parsed.ts and (os.time() - parsed.ts) < STATIC_CACHE_TTL then
+					st_cache = parsed
+				end
+			end
+		end
+
+		local cgmi, cgmm, cgmr, cgsn, ccid, cimi, cpin, cops, xact
+		if st_cache then
+			cgmi = st_cache.cgmi or ""
+			cgmm = st_cache.cgmm or ""
+			cgmr = st_cache.cgmr or ""
+			cgsn = st_cache.cgsn or ""
+			ccid = st_cache.ccid or ""
+			cimi = st_cache.cimi or ""
+			cpin = st_cache.cpin or ""
+			cops = st_cache.cops or ""
+			xact = st_cache.xact or ""
+		else
+			local st = at_batch(port, {
+				"AT+CGMI",
+				"AT+CGMM",
+				"AT+CGMR",
+				"AT+CGSN",
+				"AT+CCID",
+				"AT+CIMI",
+				"AT+CPIN?",
+				"AT+COPS?",
+				"AT+XACT?",
+			}, 4)
+			cgmi = st[1] or ""
+			cgmm = st[2] or ""
+			cgmr = st[3] or ""
+			cgsn = st[4] or ati_resp or ""
+			ccid = st[5] or ""
+			cimi = st[6] or ""
+			cpin = st[7] or ""
+			cops = st[8] or ""
+			xact = st[9] or ""
+			write_file(STATIC_CACHE_FILE, json.stringify({
+				card = "l860",
+				ts = os.time(),
+				cgmi = cgmi,
+				cgmm = cgmm,
+				cgmr = cgmr,
+				cgsn = cgsn,
+				ccid = ccid,
+				cimi = cimi,
+				cpin = cpin,
+				cops = cops,
+				xact = xact,
+			}, false))
+		end
+
+		-- Parse AT+XACT?: +XACT: 4,2,1,1,2,4,5,8,101,102,103,...
+		local xact_line = xact:match("%+XACT:%s*([^\n]+)")
+		if xact_line then
+			local xf = parse_csv_fields(xact_line)
+			local rat_n = tonumber(xf[1])
+			local lte_bands = {}
+			local seen_b = {}
+			for idx = 4, #xf do
+				local v = tonumber(xf[idx])
+				if v and v >= 101 and v <= 166 then
+					local bn = v - 100
+					if not seen_b[bn] then
+						seen_b[bn] = true
+						lte_bands[#lte_bands + 1] = bn
+					end
+				end
+			end
+			table.sort(lte_bands)
+			data.l860 = {
+				rat = rat_n,
+				lte_bands = lte_bands,
+			}
+		end
+
+		raw.cgmi = trim(cgmi)
+		raw.cgmm = trim(cgmm)
+		raw.cgmr = trim(cgmr)
+		raw.csq = trim(csq)
+		raw.xcesq = trim(xcesq)
+		raw.xmci = trim(xmci)
+		raw.xlec = trim(xlec)
+		raw.xccinfo = trim(xcc)
+		raw.mtsm = trim(mtsm)
+		raw.cpin = trim(cpin)
+		raw.cops = trim(cops)
+
+		local mfg_lines = clean_at_lines(cgmi)
+		if mfg_lines[1] then hw.manufacturer = mfg_lines[1] end
+		local mdl_lines = clean_at_lines(cgmm)
+		if mdl_lines[1] then hw.model = mdl_lines[1] end
+		local fw_lines = clean_at_lines(cgmr)
+		if fw_lines[1] then hw.firmware = fw_lines[1] end
+
+		parse_imei(cgsn, hw)
+		parse_iccid(ccid, hw)
+		local imsi_m = cimi:match("(%d%d%d%d%d%d%d%d%d%d%d%d%d%d%d)")
+		if imsi_m then hw.imsi = imsi_m end
+		local sim_st = cpin:match("%+CPIN:%s*([^\r\n]+)")
+		if sim_st then hw.sim_status = trim(sim_st) end
+
+		parse_csq(csq, sig)
+		parse_cops(cops, cell)
+
+		-- Parse AT+XCESQ? (authoritative 3GPP TS 27.007 values on Intel XMM7560)
+		-- +XCESQ: 0,99,99,255,255,12,39,-1,255,255,255,255
+		local xc_line = xcesq:match("%+XCESQ:%s*([^\n]+)")
+		if xc_line then
+			local f = parse_csv_fields(xc_line)
+			local rsrq_idx = tonumber(f[6])
+			local rsrp_idx = tonumber(f[7])
+			local snr_idx = tonumber(f[8])
+			if rsrq_idx and rsrq_idx >= 0 and rsrq_idx <= 34 then
+				sig.rsrq = round1((rsrq_idx * 0.5) - 20)
+			end
+			if rsrp_idx and rsrp_idx >= 0 and rsrp_idx <= 97 then
+				sig.rsrp = rsrp_idx - 141
+			end
+			if snr_idx and snr_idx ~= 255 and snr_idx >= -100 and snr_idx <= 100 then
+				sig.sinr = round1(snr_idx * 0.5)
+			end
+		end
+
+		-- Parse AT+XMCI=1 serving cell (do NOT overwrite authoritative +XCESQ? SINR/RSRP/RSRQ)
+		for line in (xmci or ""):gmatch("[^\n]+") do
+			local xm = line:match("%+XMCI:%s*([^\n]+)")
+			if xm then
+				local f = parse_csv_fields(xm)
+				local mtype = tonumber(f[1])
+				if mtype == 4 then
+					cell.rat = cell.rat or "LTE"
+					if f[2] and f[3] and f[2] ~= "000" then
+						cell.mcc = f[2]
+						cell.mnc = f[3]
+						cell.plmn = f[2] .. f[3]
+					end
+					local tac_n = tonumber(f[4])
+					if tac_n and tac_n > 0 and tac_n < 0xFFFE then
+						cell.tac_hex = string.format("%X", tac_n)
+						cell.tac_dec = tac_n
+					end
+					local cid_raw = (f[5] or ""):gsub("^0[xX]", ""):gsub("^0+", "")
+					if cid_raw ~= "" and cid_raw:upper() ~= "FFFFFFFF" then
+						set_cell_id_from_hex(cell, cid_raw)
+					end
+					local pci_n = tonumber(f[6])
+					if pci_n and pci_n >= 0 and pci_n <= 503 then cell.pci = pci_n end
+					local dl_earfcn = tonumber(f[7])
+					if dl_earfcn and dl_earfcn > 0 and dl_earfcn < 0xFFFFFF then
+						cell.earfcn = dl_earfcn
+					end
+					local rsrp_m = tonumber(f[10])
+					local rsrq_m = tonumber(f[11])
+					if not sig.rsrp and rsrp_m and rsrp_m >= 0 and rsrp_m <= 97 then
+						sig.rsrp = rsrp_m - 141
+					end
+					if not sig.rsrq and rsrq_m and rsrq_m >= 0 and rsrq_m <= 34 then
+						sig.rsrq = round1((rsrq_m * 0.5) - 20)
+					end
+					break
+				elseif mtype == 2 or mtype == 3 then
+					cell.rat = "WCDMA"
+					if f[2] and f[3] and f[2] ~= "000" then
+						cell.mcc = f[2]
+						cell.mnc = f[3]
+						cell.plmn = f[2] .. f[3]
+					end
+					break
+				end
+			end
+		end
+
+		-- Parse AT+XLEC?: +XLEC: 0,1,5,BAND_LTE_3,0,0,0,0 (supports 1CC up to 5CA)
+		local xl = xlec:match("%+XLEC:%s*([^\n]+)")
+		if xl then
+			local f = parse_csv_fields(xl)
+			local bw_mhz_map = { ["0"] = 1.4, ["1"] = 3, ["2"] = 5, ["3"] = 10, ["4"] = 15, ["5"] = 20 }
+			local count = tonumber(f[2]) or 0
+			local bands_found = {}
+			for idx = 3, #f do
+				local bnum = tostring(f[idx]):match("^BAND_LTE_(%d+)$")
+				if bnum then
+					bands_found[#bands_found + 1] = bnum
+				end
+			end
+			local n_carriers = math.max(count, #bands_found)
+			for i = 1, n_carriers do
+				local bnum = bands_found[i]
+				local bw_mhz = bw_mhz_map[tostring(f[2 + i])]
+				if bnum or bw_mhz then
+					ca[#ca + 1] = {
+						role = (i == 1) and "PCC" or ("SCC" .. (i - 1)),
+						band = bnum and ("B" .. bnum) or nil,
+						bandwidth = bw_mhz and (tostring(bw_mhz) .. " MHz") or nil,
+						earfcn = (i == 1) and cell.earfcn or nil,
+						pci = (i == 1) and cell.pci or nil,
+					}
+				end
+			end
+			if bands_found[1] then
+				cell.band_num = tonumber(bands_found[1])
+				cell.band = "LTE BAND " .. bands_found[1]
+			end
+			local pcc_bw = bw_mhz_map[tostring(f[3])]
+			if pcc_bw then
+				cell.dl_bw_mhz = pcc_bw
+				cell.bandwidth = tostring(pcc_bw) .. " MHz"
+			end
+			if #ca > 1 then
+				cell.rat = "LTE-A (" .. #ca .. "CA)"
+			end
+		end
+
+		-- Fallback AT+XCCINFO? for Band / Cell ID / TAC during RRC_IDLE
+		-- +XCCINFO: 0,452,02,"01C9630C",3,103,"FFFF",1,"FF","0476",0,0,0,0,0,0,0,0
+		local xcc_line = xcc:match("%+XCCINFO:%s*([^\n]+)")
+		if xcc_line then
+			local f = parse_csv_fields(xcc_line)
+			if not cell.plmn and f[2] and f[3] and f[2] ~= "000" then
+				cell.mcc = f[2]
+				cell.mnc = f[3]
+				cell.plmn = f[2] .. f[3]
+			end
+			if not cell.cell_id_hex and f[4] and f[4] ~= "" and f[4]:upper() ~= "FFFFFFFF" then
+				set_cell_id_from_hex(cell, f[4])
+			end
+			if not cell.band then
+				local bcode = tonumber(f[6])
+				if bcode and bcode >= 101 and bcode <= 166 then
+					cell.band_num = bcode - 100
+					cell.band = "LTE BAND " .. tostring(bcode - 100)
+				end
+			end
+			if not cell.tac_hex and f[10] and f[10] ~= "" and f[10]:upper() ~= "FFFF" then
+				local t_dec = tonumber(f[10], 16)
+				if t_dec and t_dec > 0 and t_dec < 0xFFFE then
+					cell.tac_hex = f[10]:upper()
+					cell.tac_dec = t_dec
+				end
+			end
+		end
+
+		-- Compute accurate LTE RSSI from RSRP, RSRQ, and bandwidth (instead of bogus CSQ mapping)
+		if sig.rsrp and sig.rsrq and cell.dl_bw_mhz then
+			local rb_map = { ["20"] = 100, ["15"] = 75, ["10"] = 50, ["5"] = 25, ["3"] = 15, ["1.4"] = 6 }
+			local n_rb = rb_map[tostring(cell.dl_bw_mhz)]
+			if n_rb then
+				sig.rssi = math.floor(sig.rsrp - sig.rsrq + 10 * (math.log(12 * n_rb) / math.log(10)) + 0.5)
+			end
+		end
+
+		-- Parse AT+MTSM=1: +MTSM: 40
+		local mt = mtsm:match("%+MTSM:%s*([%-]?[%d%.]+)")
+		if mt and tonumber(mt) then
+			temps[#temps + 1] = { label = "Modem", value = tonumber(mt) }
+		end
+	end
+
+	-- Fallback via mmcli only if AT gave no signal
+	if not sig.rsrp and not sig.rssi and mm then
+		get_mmcli_extra(mm, sig, cell)
+	end
+end
+
+local function collect_network(mm)
+	local candidates = {}
+	local seen = {}
+	local function add(c)
+		if c and not seen[c] and file_exists("/sys/class/net/" .. c .. "/operstate") then
+			seen[c] = true
+			candidates[#candidates + 1] = c
+		end
+	end
+	if mm and mm.net_port then add(mm.net_port) end
+	for _, c in ipairs({ "wwan0", "usb0", "wwan1", "eth1" }) do add(c) end
+
+	if #candidates == 0 then
+		return { interface = nil, state = "down" }
+	end
+
+	local chosen = nil
+	local chosen_ip = nil
+	local chosen_cidr = nil
+	for _, cand in ipairs(candidates) do
+		local ip_out = run_cmd("ip -4 -o addr show dev " .. sh_quote(cand) .. " 2>/dev/null")
+		local ip_only, cidr = ip_out:match("inet%s+(%d+%.%d+%.%d+%.%d+)(/?%d*)")
+		local st = trim(read_file("/sys/class/net/" .. cand .. "/operstate") or "unknown")
+		if ip_only then
+			chosen = cand
+			chosen_ip = ip_only
+			chosen_cidr = ip_only .. (cidr or "")
+			break
+		end
+		if not chosen and st == "up" then
+			chosen = cand
+		end
+	end
+	chosen = chosen or candidates[1]
+	local state = trim(read_file("/sys/class/net/" .. chosen .. "/operstate") or "unknown")
+	local rx_bytes = tonumber(trim(read_file("/sys/class/net/" .. chosen .. "/statistics/rx_bytes") or "0")) or 0
+	local tx_bytes = tonumber(trim(read_file("/sys/class/net/" .. chosen .. "/statistics/tx_bytes") or "0")) or 0
+	return {
+		interface = chosen,
+		state = state,
+		ipv4 = chosen_ip,
+		ipv4_cidr = chosen_cidr,
+		rx_bytes = rx_bytes,
+		tx_bytes = tx_bytes,
+	}
+end
+
+-- Main execution
+local query = os.getenv("QUERY_STRING") or ""
+local force_fresh = query:match("fresh=1") ~= nil
+
+if not force_fresh then
+	local cached = read_file(CACHE_FILE)
+	if cached and #cached > 10 then
+		local ts = tonumber(cached:match('"timestamp"%s*:%s*(%d+)'))
+		if ts and (os.time() - ts) >= 0 and (os.time() - ts) < CACHE_TTL then
+			io.write("Content-Type: application/json; charset=utf-8\r\n")
+			io.write("Cache-Control: no-cache, no-store, must-revalidate\r\n")
+			io.write("X-Cache: HIT\r\n\r\n")
+			io.write(cached)
+			return
+		end
+	end
+end
+
+local locked = acquire_lock()
+local ok, err = pcall(function()
+	local usb_list = scan_usb_modems()
+	local detected_card = nil
+	local usb_vidpid = nil
+
+	for _, u in ipairs(usb_list) do
+		if u.card then
+			detected_card = u.card
+			usb_vidpid = u.vidpid
+			break
+		end
+	end
+
+	-- Fast path for EC20F & L860-GL: skip slow mmcli and ATI probe when known USB + secondary AT port present
+	local mm = nil
+	local port, ati_resp = nil, nil
+	if detected_card == "ec20f" then
+		if file_exists("/dev/ttyUSB3") then
+			port = "/dev/ttyUSB3"
+		elseif file_exists("/dev/ttyUSB2") then
+			port = "/dev/ttyUSB2"
+		end
+	elseif detected_card == "l860" then
+		if file_exists("/dev/ttyACM2") then
+			port = "/dev/ttyACM2"
+		elseif file_exists("/dev/ttyACM0") then
+			port = "/dev/ttyACM0"
+		end
+	elseif detected_card == "dw5829" then
+		if file_exists("/dev/ttyUSB1") then
+			port = "/dev/ttyUSB1"
+		elseif file_exists("/dev/ttyUSB0") then
+			port = "/dev/ttyUSB0"
+		end
+	end
+
+	if not port then
+		mm = get_mmcli_info()
+		if not detected_card and mm then
+			detected_card = identify_card_from_text((mm.manufacturer or "") .. " " .. (mm.model or ""))
+		end
+		port, ati_resp = pick_at_port(mm)
+		if not detected_card and ati_resp then
+			detected_card = identify_card_from_text(ati_resp)
+		end
+	end
+
+	local card_names = {
+		dw5829 = "Dell DW5829e (T77W968)",
+		l860 = "Fibocom L860-GL",
+		ec20f = "Quectel EC20F",
+	}
+
+	local data = {
+		ok = true,
+		timestamp = os.time(),
+		time_str = os.date("%H:%M:%S %d/%m/%Y"),
+		detected_card = detected_card or "none",
+		card_name = detected_card and card_names[detected_card] or "Chưa phát hiện card WWAN",
+		mode = port and "AT" or (mm and "MMCLI" or "NONE"),
+		at_port = port,
+		usb_vidpid = usb_vidpid,
+		hardware = {
+			manufacturer = mm and mm.manufacturer or nil,
+			model = mm and mm.model or nil,
+			firmware = mm and mm.revision or nil,
+			imei = mm and mm.imei or nil,
+			iccid = nil,
+			phone = mm and mm.own_number or nil,
+			mm_state = mm and mm.state or nil,
+		},
+		signal = {
+			rsrp = nil,
+			rsrq = nil,
+			sinr = nil,
+			rssi = nil,
+			csq = nil,
+			ber = nil,
+			percent = 0,
+			bars = 0,
+			quality = "Không có sóng",
+		},
+		cell = {
+			operator = nil,
+			rat = nil,
+			duplex = nil,
+			band = nil,
+			band_num = nil,
+			bandwidth = nil,
+			ul_bw_mhz = nil,
+			dl_bw_mhz = nil,
+			earfcn = nil,
+			pci = nil,
+			cell_id_hex = nil,
+			cell_id_dec = nil,
+			enb_id = nil,
+			sector_id = nil,
+			tac_hex = nil,
+			tac_dec = nil,
+			plmn = nil,
+			mcc = nil,
+			mnc = nil,
+			reg_state = nil,
+		},
+		ca_carriers = {},
+		neighbors = {},
+		ec20 = {},
+		l860 = {},
+		dw5829 = {},
+		temps = {},
+		network = collect_network(mm),
+		raw = {},
+	}
+
+	if detected_card == "ec20f" and port then
+		collect_ec20f(port, ati_resp, data, force_fresh)
+	elseif detected_card == "dw5829" then
+		collect_dw5829(port, ati_resp, mm, data, force_fresh)
+	elseif detected_card == "l860" then
+		collect_l860(port, ati_resp, mm, data, force_fresh)
+	elseif mm then
+		get_mmcli_extra(mm, data.signal, data.cell)
+	end
+
+	compute_signal_quality(data.signal)
+	local fallback_pct = data.signal.mm_percent or (mm and mm.signal_percent)
+	if (not data.signal.rsrp and not data.signal.rssi and not data.signal.csq) and fallback_pct and fallback_pct > 0 then
+		data.signal.percent = fallback_pct
+		if fallback_pct >= 80 then data.signal.bars = 5
+		elseif fallback_pct >= 60 then data.signal.bars = 4
+		elseif fallback_pct >= 40 then data.signal.bars = 3
+		elseif fallback_pct >= 20 then data.signal.bars = 2
+		else data.signal.bars = 1 end
+		local qnames = { [5] = "Rất tốt", [4] = "Tốt", [3] = "Khá", [2] = "Trung bình", [1] = "Yếu" }
+		data.signal.quality = qnames[data.signal.bars] or "Yếu"
+	end
+	data.signal.mm_percent = nil
+
+	local out_str = json.stringify(data, false) .. "\n"
+	write_file(CACHE_FILE, out_str)
+	io.write("Content-Type: application/json; charset=utf-8\r\n")
+	io.write("Cache-Control: no-cache, no-store, must-revalidate\r\n")
+	io.write("Pragma: no-cache\r\n")
+	io.write("Expires: 0\r\n\r\n")
+	io.write(out_str)
+end)
+
+if locked then release_lock() end
+
+if not ok then
+	send_json({ ok = false, error = tostring(err), detected_card = "none" })
+end

@@ -1,0 +1,19 @@
+#!/bin/sh
+
+if [ -f /www/index.html ] && [ ! -f /www/index.html.luci.bak ]; then
+	cp /www/index.html /www/index.html.luci.bak
+fi
+
+if [ -f /www/wwan/index.html ]; then
+	cp -f /www/wwan/index.html /www/index.html
+	chmod 644 /www/index.html
+fi
+
+if [ -x /etc/init.d/wwan-watchdog ] && [ -f /etc/wwan-watchdog.conf ]; then
+	if grep -q '^ENABLED=1' /etc/wwan-watchdog.conf; then
+		/etc/init.d/wwan-watchdog enable >/dev/null 2>&1
+		/etc/init.d/wwan-watchdog restart >/dev/null 2>&1 || /etc/init.d/wwan-watchdog start >/dev/null 2>&1
+	fi
+fi
+
+exit 0

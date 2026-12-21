@@ -1,0 +1,1002 @@
+#!/usr/bin/lua
+-- WWAN SMS CGI Backend (PDU Read / Send / Delete with Vietnamese UCS2 & Multipart support)
+
+local json = require("luci.jsonc")
+require("wwan_auth").require_auth()
+local ok_nx, nixio = pcall(require, "nixio")
+
+local LOCK_DIR = "/tmp/wwan_status.lock"
+local GCOM_SCRIPT = "/tmp/wwan_send_sms.gcom"
+
+local function send_json(tbl)
+	io.write("Content-Type: application/json; charset=utf-8\r\n")
+	io.write("Cache-Control: no-cache, no-store, must-revalidate\r\n")
+	io.write("Pragma: no-cache\r\n")
+	io.write("Expires: 0\r\n\r\n")
+	io.write(json.stringify(tbl, false))
+	io.write("\n")
+end
+
+local function trim(s)
+	if not s then return "" end
+	return (s:gsub("^%s+", ""):gsub("%s+$", ""))
+end
+
+local function file_exists(path)
+	local f = io.open(path, "r")
+	if f then
+		f:close()
+		return true
+	end
+	return false
+end
+
+local function read_file(path)
+	local f = io.open(path, "r")
+	if not f then return nil end
+	local content = f:read("*a")
+	f:close()
+	return content
+end
+
+local function write_file(path, content)
+	local f = io.open(path, "w")
+	if not f then return false end
+	f:write(content)
+	f:close()
+	return true
+end
+
+local function run_cmd(cmd)
+	local p = io.popen(cmd)
+	if not p then return "" end
+	local out = p:read("*a") or ""
+	p:close()
+	return out
+end
+
+local function sh_quote(s)
+	return "'" .. tostring(s):gsub("'", "'\\''") .. "'"
+end
+
+local function acquire_lock()
+	local now = os.time()
+	local ts_str = read_file(LOCK_DIR .. "/ts")
+	if ts_str then
+		local ts = tonumber(trim(ts_str)) or 0
+		if now - ts > 20 then
+			os.execute("rm -rf " .. LOCK_DIR .. " 2>/dev/null")
+		end
+	end
+	for _ = 1, 35 do
+		local ok = os.execute("mkdir " .. LOCK_DIR .. " 2>/dev/null")
+		if ok == 0 or ok == true then
+			write_file(LOCK_DIR .. "/ts", tostring(os.time()))
+			return true
+		end
+		if ok_nx and nixio and nixio.nanosleep then
+			nixio.nanosleep(0, 120000000)
+		else
+			os.execute("sleep 1")
+		end
+	end
+	return false
+end
+
+local function release_lock()
+	os.execute("rm -rf " .. LOCK_DIR .. " 2>/dev/null")
+end
+
+local function ensure_tty_ready(port)
+	if not port or port == "" then return end
+	local dev = port:match("([^/]+)$") or "tty"
+	local marker = "/tmp/wwan_tty_ready_" .. dev
+	local cur_id = "1"
+	if ok_nx and nixio and nixio.fs and nixio.fs.stat then
+		local st = nixio.fs.stat(port)
+		if st and st.ctime then cur_id = tostring(st.ctime) end
+	end
+	local saved = read_file(marker)
+	if saved and trim(saved) == cur_id then return end
+
+	local gscript = "/tmp/wwan_init_" .. dev .. ".gcom"
+	write_file(gscript, [[opengt
+set com 115200n81
+set comecho off
+set senddelay 0.01
+waitquiet 0.2 0.05
+send "ATE0^m"
+waitfor 1 "OK","ERROR"
+exit 0
+]])
+	os.execute(string.format("timeout 3 gcom -d %s -s %s >/dev/null 2>&1", sh_quote(port), sh_quote(gscript)))
+	os.remove(gscript)
+	write_file(marker, cur_id)
+end
+
+local function at_cmd(port, cmd, timeout_sec)
+	ensure_tty_ready(port)
+	timeout_sec = timeout_sec or 4
+	local full = string.format(
+		"printf '%%s\\n' %s | timeout %d atinout - %s - 2>/dev/null",
+		sh_quote(cmd),
+		timeout_sec,
+		sh_quote(port)
+	)
+	local out = run_cmd(full)
+	return out:gsub("\r", "")
+end
+
+local function at_batch_raw(port, cmds, timeout_sec)
+	ensure_tty_ready(port)
+	timeout_sec = timeout_sec or 6
+	local qargs = {}
+	for _, c in ipairs(cmds) do qargs[#qargs + 1] = sh_quote(c) end
+	local full = string.format(
+		"printf '%%s\\n' %s | timeout %d atinout - %s - 2>/dev/null",
+		table.concat(qargs, " "),
+		timeout_sec,
+		sh_quote(port)
+	)
+	return (run_cmd(full):gsub("\r", ""))
+end
+
+local function pick_at_port()
+	-- Fast USB-aware selection so DW5829e picks /dev/ttyUSB1 without stalling on ttyUSB3/2
+	local usb = run_cmd([[
+for d in /sys/bus/usb/devices/*; do
+	[ -f "$d/idVendor" ] && [ -f "$d/idProduct" ] || continue
+	echo "$(cat "$d/idVendor" 2>/dev/null):$(cat "$d/idProduct" 2>/dev/null)"
+done
+]]):lower()
+	local order = { "/dev/ttyACM2", "/dev/ttyUSB3", "/dev/ttyUSB2", "/dev/ttyACM0", "/dev/ttyUSB1" }
+	if usb:match("413c:81e4") or usb:match("413c:81e6") or usb:match("413c:81d7") or usb:match("413c:81e0") then
+		order = { "/dev/ttyUSB1", "/dev/ttyUSB0" }
+	elseif usb:match("8087:095a") or usb:match("2cb7:0007") then
+		order = { "/dev/ttyACM2", "/dev/ttyACM0" }
+	elseif usb:match("2c7c:0125") then
+		order = { "/dev/ttyUSB3", "/dev/ttyUSB2" }
+	end
+	for _, p in ipairs(order) do
+		if file_exists(p) then
+			local resp = at_cmd(p, "AT", 2)
+			if resp:match("OK") then
+				return p
+			end
+		end
+	end
+	return nil
+end
+
+-- Bit helpers (pure Lua 5.1 safe)
+local function codepoint_to_utf8(cp)
+	if cp < 0x80 then
+		return string.char(cp)
+	elseif cp < 0x800 then
+		return string.char(
+			0xC0 + math.floor(cp / 64),
+			0x80 + (cp % 64)
+		)
+	elseif cp < 0x10000 then
+		return string.char(
+			0xE0 + math.floor(cp / 4096),
+			0x80 + (math.floor(cp / 64) % 64),
+			0x80 + (cp % 64)
+		)
+	else
+		return string.char(
+			0xF0 + math.floor(cp / 262144),
+			0x80 + (math.floor(cp / 4096) % 64),
+			0x80 + (math.floor(cp / 64) % 64),
+			0x80 + (cp % 64)
+		)
+	end
+end
+
+local function utf8_to_codepoints(s)
+	local cps = {}
+	local i = 1
+	local len = #s
+	while i <= len do
+		local b = s:byte(i)
+		if b < 0x80 then
+			cps[#cps + 1] = b
+			i = i + 1
+		elseif b >= 0xC0 and b < 0xE0 and i + 1 <= len then
+			local b2 = s:byte(i + 1)
+			cps[#cps + 1] = (b - 0xC0) * 64 + (b2 - 0x80)
+			i = i + 2
+		elseif b >= 0xE0 and b < 0xF0 and i + 2 <= len then
+			local b2, b3 = s:byte(i + 1), s:byte(i + 2)
+			cps[#cps + 1] = (b - 0xE0) * 4096 + (b2 - 0x80) * 64 + (b3 - 0x80)
+			i = i + 3
+		elseif b >= 0xF0 and i + 3 <= len then
+			local b2, b3, b4 = s:byte(i + 1), s:byte(i + 2), s:byte(i + 3)
+			cps[#cps + 1] = (b - 0xF0) * 262144 + (b2 - 0x80) * 4096 + (b3 - 0x80) * 64 + (b4 - 0x80)
+			i = i + 4
+		else
+			i = i + 1
+		end
+	end
+	return cps
+end
+
+-- GSM 7-bit default alphabet (indices 0..127)
+local GSM7 = {
+	[0] = "@", "£", "$", "¥", "è", "é", "ù", "ì", "ò", "Ç", "\n", "Ø", "ø", "\r", "Å", "å",
+	"Δ", "_", "Φ", "Γ", "Λ", "Ω", "Π", "Ψ", "Σ", "Θ", "Ξ", "\27", "Æ", "æ", "ß", "É",
+	" ", "!", '"', "#", "¤", "%", "&", "'", "(", ")", "*", "+", ",", "-", ".", "/",
+	"0", "1", "2", "3", "4", "5", "6", "7", "8", "9", ":", ";", "<", "=", ">", "?",
+	"¡", "A", "B", "C", "D", "E", "F", "G", "H", "I", "J", "K", "L", "M", "N", "O",
+	"P", "Q", "R", "S", "T", "U", "V", "W", "X", "Y", "Z", "Ä", "Ö", "Ñ", "Ü", "§",
+	"¿", "a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k", "l", "m", "n", "o",
+	"p", "q", "r", "s", "t", "u", "v", "w", "x", "y", "z", "ä", "ö", "ñ", "ü", "à",
+}
+local GSM7_EXT = {
+	[0x0A] = "\f",
+	[0x14] = "^",
+	[0x28] = "{",
+	[0x29] = "}",
+	[0x2F] = "\\",
+	[0x3C] = "[",
+	[0x3D] = "~",
+	[0x3E] = "]",
+	[0x40] = "|",
+	[0x65] = "€",
+}
+
+local function hex_to_bytes(hex)
+	local b = {}
+	for i = 1, #hex - 1, 2 do
+		local v = tonumber(hex:sub(i, i + 1), 16)
+		if v then b[#b + 1] = v end
+	end
+	return b
+end
+
+local function swap_bcd(bytes, max_digits)
+	local s = ""
+	for _, b in ipairs(bytes) do
+		local lo = b % 16
+		local hi = math.floor(b / 16)
+		if lo < 10 then s = s .. tostring(lo) end
+		if hi < 10 then s = s .. tostring(hi) end
+	end
+	if max_digits and #s > max_digits then
+		s = s:sub(1, max_digits)
+	end
+	return s
+end
+
+local function unpack_gsm7(bytes, total_septets, skip_septets)
+	skip_septets = skip_septets or 0
+	local out = {}
+	local escaped = false
+	for i = skip_septets, total_septets - 1 do
+		local bit = i * 7
+		local idx = math.floor(bit / 8) + 1
+		local shift = bit % 8
+		local b0 = bytes[idx] or 0
+		local b1 = bytes[idx + 1] or 0
+		local val = (math.floor(b0 / (2 ^ shift)) + (b1 * (2 ^ (8 - shift)))) % 128
+		if escaped then
+			out[#out + 1] = GSM7_EXT[val] or GSM7[val] or ""
+			escaped = false
+		elseif val == 0x1B then
+			escaped = true
+		else
+			out[#out + 1] = GSM7[val] or ""
+		end
+	end
+	return table.concat(out)
+end
+
+local function decode_ucs2(bytes, start_idx)
+	local out = {}
+	local i = start_idx or 1
+	while i + 1 <= #bytes do
+		local u = bytes[i] * 256 + bytes[i + 1]
+		i = i + 2
+		if u >= 0xD800 and u <= 0xDBFF and i + 1 <= #bytes then
+			local u2 = bytes[i] * 256 + bytes[i + 1]
+			if u2 >= 0xDC00 and u2 <= 0xDFFF then
+				i = i + 2
+				local cp = 0x10000 + (u - 0xD800) * 0x400 + (u2 - 0xDC00)
+				out[#out + 1] = codepoint_to_utf8(cp)
+			end
+		else
+			out[#out + 1] = codepoint_to_utf8(u)
+		end
+	end
+	return table.concat(out)
+end
+
+local function decode_scts(bytes, pos)
+	local function bcd(v)
+		return (v % 16) * 10 + math.floor(v / 16)
+	end
+	local yy = bcd(bytes[pos] or 0)
+	local mm = bcd(bytes[pos + 1] or 0)
+	local dd = bcd(bytes[pos + 2] or 0)
+	local hh = bcd(bytes[pos + 3] or 0)
+	local mi = bcd(bytes[pos + 4] or 0)
+	local ss = bcd(bytes[pos + 5] or 0)
+	local year = 2000 + yy
+	return string.format("%02d/%02d/%04d %02d:%02d:%02d", dd, mm, year, hh, mi, ss),
+	       string.format("%04d%02d%02d%02d%02d%02d", year, mm, dd, hh, mi, ss)
+end
+
+local function decode_pdu(hex, msg_index, status_code)
+	hex = trim(hex):upper()
+	local bytes = hex_to_bytes(hex)
+	if #bytes < 10 then return nil end
+
+	local pos = 1
+	local smsc_len = bytes[pos] or 0
+	pos = pos + 1 + smsc_len
+	if pos > #bytes then return nil end
+
+	local pdu_type = bytes[pos] or 0
+	pos = pos + 1
+	local mti = pdu_type % 4
+	local udhi = (math.floor(pdu_type / 64) % 2) == 1
+
+	-- Only handle SMS-DELIVER (0) and fallback for others
+	if mti ~= 0 then
+		return nil
+	end
+
+	local oa_len = bytes[pos] or 0
+	pos = pos + 1
+	local oa_toa = bytes[pos] or 0
+	pos = pos + 1
+	local oa_bytes_len = math.ceil(oa_len / 2)
+	local oa_bytes = {}
+	for i = 1, oa_bytes_len do
+		oa_bytes[#oa_bytes + 1] = bytes[pos + i - 1] or 0
+	end
+	pos = pos + oa_bytes_len
+
+	local sender = ""
+	local toa_type = math.floor(oa_toa / 16) % 8
+	if toa_type == 5 then
+		-- Alphanumeric GSM-7 sender
+		local num_septets = math.floor((oa_len * 4) / 7)
+		sender = unpack_gsm7(oa_bytes, num_septets, 0)
+	else
+		sender = swap_bcd(oa_bytes, oa_len)
+		if oa_toa == 0x91 and #sender > 0 then
+			sender = "+" .. sender
+		end
+	end
+
+	local _pid = bytes[pos] or 0
+	pos = pos + 1
+	local dcs = bytes[pos] or 0
+	pos = pos + 1
+
+	local timestamp, sort_key = decode_scts(bytes, pos)
+	pos = pos + 7
+
+	local udl = bytes[pos] or 0
+	pos = pos + 1
+
+	local ud_bytes = {}
+	for i = pos, #bytes do
+		ud_bytes[#ud_bytes + 1] = bytes[i]
+	end
+
+	local ref, total, seq = nil, 1, 1
+	local ud_header_len = 0
+	if udhi and #ud_bytes >= 1 then
+		local udhl = ud_bytes[1]
+		ud_header_len = udhl + 1
+		local h = 2
+		while h <= ud_header_len and h + 1 <= #ud_bytes do
+			local iei = ud_bytes[h]
+			local ielen = ud_bytes[h + 1]
+			if iei == 0x00 and ielen == 3 and h + 4 <= #ud_bytes then
+				ref = ud_bytes[h + 2]
+				total = ud_bytes[h + 3]
+				seq = ud_bytes[h + 4]
+			elseif iei == 0x08 and ielen == 4 and h + 5 <= #ud_bytes then
+				ref = ud_bytes[h + 2] * 256 + ud_bytes[h + 3]
+				total = ud_bytes[h + 4]
+				seq = ud_bytes[h + 5]
+			end
+			h = h + 2 + ielen
+		end
+	end
+
+	-- Determine coding scheme
+	local coding = "gsm7"
+	if math.floor(dcs / 16) == 0x00 or (dcs == 0x00) then
+		local alpha = math.floor(dcs / 4) % 4
+		if alpha == 0 then coding = "gsm7"
+		elseif alpha == 1 then coding = "8bit"
+		elseif alpha == 2 then coding = "ucs2"
+		end
+	elseif math.floor(dcs / 16) == 0x01 then
+		local alpha = math.floor(dcs / 4) % 4
+		if alpha == 2 then coding = "ucs2"
+		elseif alpha == 1 then coding = "8bit"
+		else coding = "gsm7" end
+	elseif dcs == 0x08 or dcs == 0x18 then
+		coding = "ucs2"
+	elseif dcs == 0x04 or dcs == 0x14 then
+		coding = "8bit"
+	end
+
+	local text = ""
+	if coding == "ucs2" then
+		text = decode_ucs2(ud_bytes, ud_header_len + 1)
+	elseif coding == "8bit" then
+		local chars = {}
+		for i = ud_header_len + 1, #ud_bytes do
+			chars[#chars + 1] = string.char(ud_bytes[i])
+		end
+		text = table.concat(chars)
+	else
+		local skip = ud_header_len > 0 and math.ceil((ud_header_len * 8) / 7) or 0
+		text = unpack_gsm7(ud_bytes, udl, skip)
+	end
+
+	return {
+		index = msg_index,
+		status = status_code,
+		sender = sender ~= "" and sender or "Không rõ",
+		timestamp = timestamp,
+		sort_key = sort_key,
+		text = text,
+		ref = ref,
+		total = total,
+		seq = seq,
+		coding = coding,
+	}
+end
+
+-- Encoding helpers for sending SMS
+local function encode_address(to)
+	local clean = to:gsub("%s+", "")
+	local toa = 0x81
+	if clean:sub(1, 1) == "+" then
+		toa = 0x91
+		clean = clean:sub(2)
+	end
+	local digits = clean:gsub("%D", "")
+	local len = #digits
+	local padded = digits
+	if #padded % 2 == 1 then padded = padded .. "F" end
+	local bcd = ""
+	for i = 1, #padded, 2 do
+		bcd = bcd .. padded:sub(i + 1, i + 1) .. padded:sub(i, i)
+	end
+	return string.format("%02X%02X%s", len, toa, bcd:upper())
+end
+
+local function is_pure_gsm7_ascii(s)
+	for i = 1, #s do
+		local b = s:byte(i)
+		if b > 127 then return false end
+		if b < 32 and b ~= 10 and b ~= 13 then return false end
+	end
+	return true
+end
+
+local function pack_gsm7_hex(s)
+	local septets = {}
+	for i = 1, #s do
+		local c = s:sub(i, i)
+		local b = c:byte(1)
+		-- Map standard ASCII to GSM7 (handle @ = 0, $ = 2, _ = 17)
+		if b == 64 then septets[#septets + 1] = 0
+		elseif b == 36 then septets[#septets + 1] = 2
+		elseif b == 95 then septets[#septets + 1] = 17
+		elseif c == "^" then septets[#septets + 1] = 0x1B; septets[#septets + 1] = 0x14
+		elseif c == "{" then septets[#septets + 1] = 0x1B; septets[#septets + 1] = 0x28
+		elseif c == "}" then septets[#septets + 1] = 0x1B; septets[#septets + 1] = 0x29
+		elseif c == "\\" then septets[#septets + 1] = 0x1B; septets[#septets + 1] = 0x2F
+		elseif c == "[" then septets[#septets + 1] = 0x1B; septets[#septets + 1] = 0x3C
+		elseif c == "~" then septets[#septets + 1] = 0x1B; septets[#septets + 1] = 0x3D
+		elseif c == "]" then septets[#septets + 1] = 0x1B; septets[#septets + 1] = 0x3E
+		elseif c == "|" then septets[#septets + 1] = 0x1B; septets[#septets + 1] = 0x40
+		else septets[#septets + 1] = b end
+	end
+	local udl = #septets
+	local total_bytes = math.ceil((udl * 7) / 8)
+	local out = {}
+	for i = 0, total_bytes - 1 do out[i + 1] = 0 end
+	for i = 0, udl - 1 do
+		local v = septets[i + 1]
+		local bit = i * 7
+		local idx = math.floor(bit / 8) + 1
+		local shift = bit % 8
+		local lo = (v * (2 ^ shift)) % 256
+		out[idx] = out[idx] + lo
+		if shift > 1 then
+			local hi = math.floor(v / (2 ^ (8 - shift)))
+			out[idx + 1] = out[idx + 1] + hi
+		end
+	end
+	local hex = ""
+	for i = 1, total_bytes do
+		hex = hex .. string.format("%02X", out[i] % 256)
+	end
+	return udl, hex
+end
+
+local function codepoints_to_ucs2_hex(cps, start_i, end_i)
+	local parts = {}
+	for i = start_i, end_i do
+		local cp = cps[i]
+		if cp <= 0xFFFF then
+			parts[#parts + 1] = string.format("%04X", cp)
+		else
+			local u = cp - 0x10000
+			local hi = 0xD800 + math.floor(u / 0x400)
+			local lo = 0xDC00 + (u % 0x400)
+			parts[#parts + 1] = string.format("%04X%04X", hi, lo)
+		end
+	end
+	return table.concat(parts)
+end
+
+local function build_submit_pdus(to, text)
+	local addr = encode_address(to)
+	local pdus = {}
+
+	if is_pure_gsm7_ascii(text) and #text <= 160 then
+		local udl, ud_hex = pack_gsm7_hex(text)
+		local tpdu = "0100" .. addr .. "0000" .. string.format("%02X", udl) .. ud_hex
+		local tpdu_len = math.floor(#tpdu / 2)
+		pdus[#pdus + 1] = { pdu = "00" .. tpdu, len = tpdu_len }
+		return pdus
+	end
+
+	-- UCS2 (supports full Vietnamese Unicode)
+	local cps = utf8_to_codepoints(text)
+	if #cps <= 70 then
+		local ud_hex = codepoints_to_ucs2_hex(cps, 1, #cps)
+		local udl = math.floor(#ud_hex / 2)
+		local tpdu = "0100" .. addr .. "0008" .. string.format("%02X", udl) .. ud_hex
+		pdus[#pdus + 1] = { pdu = "00" .. tpdu, len = math.floor(#tpdu / 2) }
+	else
+		local chunk_size = 67
+		local total = math.ceil(#cps / chunk_size)
+		if total > 6 then total = 6 end
+		math.randomseed(os.time())
+		local ref = math.random(1, 254)
+		for part = 1, total do
+			local s_idx = (part - 1) * chunk_size + 1
+			local e_idx = math.min(part * chunk_size, #cps)
+			local udh = string.format("050003%02X%02X%02X", ref, total, part)
+			local ud_hex = udh .. codepoints_to_ucs2_hex(cps, s_idx, e_idx)
+			local udl = math.floor(#ud_hex / 2)
+			local tpdu = "4100" .. addr .. "0008" .. string.format("%02X", udl) .. ud_hex
+			pdus[#pdus + 1] = { pdu = "00" .. tpdu, len = math.floor(#tpdu / 2) }
+		end
+	end
+	return pdus
+end
+
+local function send_one_pdu(port, pdu_hex, tpdu_len)
+	local script = string.format([[opengt
+set com 115200n81
+set comecho off
+set senddelay 0.02
+waitquiet 0.4 0.15
+send "ATE0^m"
+waitfor 2 "OK","ERROR"
+send "AT+CMGF=0^m"
+waitfor 3 "OK","ERROR"
+send "AT+CMGS=%d^m"
+waitfor 6 ">","ERROR"
+if %% = 0 goto sendbody
+print "NO_PROMPT"
+exit 1
+:sendbody
+send "%s^Z"
+waitfor 18 "+CMGS:","OK","ERROR"
+if %% = 0 print "SEND_OK"
+if %% = 1 print "SEND_OK"
+if %% = 2 print "SEND_ERR"
+exit 0
+]], tpdu_len, pdu_hex)
+
+	write_file(GCOM_SCRIPT, script)
+	local out = run_cmd(string.format("timeout 25 gcom -d %s -s %s 2>&1", sh_quote(port), sh_quote(GCOM_SCRIPT)))
+	os.remove(GCOM_SCRIPT)
+	return out
+end
+
+local function read_request_json()
+	local clen = tonumber(os.getenv("CONTENT_LENGTH") or "0") or 0
+	local body = ""
+	if clen > 0 and clen < 65536 then
+		body = io.read(clen) or ""
+	end
+	body = trim(body)
+	if body ~= "" then
+		local ok, data = pcall(json.parse, body)
+		if ok and type(data) == "table" then return data end
+	end
+	local q = os.getenv("QUERY_STRING") or ""
+	local params = {}
+	for k, v in q:gmatch("([^&=]+)=([^&=]*)") do
+		params[k] = v:gsub("+", " "):gsub("%%(%x%x)", function(h)
+			return string.char(tonumber(h, 16))
+		end)
+	end
+	return params
+end
+
+local function is_dw5829_usb()
+	local usb = run_cmd([[
+for d in /sys/bus/usb/devices/*; do
+	[ -f "$d/idVendor" ] && [ -f "$d/idProduct" ] || continue
+	echo "$(cat "$d/idVendor" 2>/dev/null):$(cat "$d/idProduct" 2>/dev/null)"
+done
+]]):lower()
+	return (usb:match("413c:81e4") or usb:match("413c:81e6") or usb:match("413c:81d7") or usb:match("413c:81e0") or usb:match("0489:e0b4") or usb:match("0489:e0b5")) ~= nil
+end
+
+local function format_iso_ts(ts)
+	if not ts or ts == "--" or ts == "" then return "", "" end
+	local y, mo, d, h, mi, s = ts:match("^(%d%d%d%d)%-(%d%d)%-(%d%d)T(%d%d):(%d%d):(%d%d)")
+	if y then
+		return string.format("%s/%s/%s %s:%s:%s", d, mo, y, h, mi, s),
+		       string.format("%s%s%s%s%s%s", y, mo, d, h, mi, s)
+	end
+	return ts, ""
+end
+
+local function handle_mmcli_sms(req, action)
+	local list_out = run_cmd("timeout 4 mmcli -L 2>/dev/null")
+	local mm_idx = list_out:match("/Modem/(%d+)")
+	if not mm_idx then return false end
+
+	if action == "list" then
+		local lout = run_cmd("timeout 4 mmcli -m " .. mm_idx .. " --messaging-list-sms 2>/dev/null")
+		local messages = {}
+		for sid in lout:gmatch("/SMS/(%d+)") do
+			local jraw = run_cmd("timeout 3 mmcli -s " .. sid .. " -J 2>/dev/null")
+			local jok, jd = pcall(json.parse, jraw)
+			if jok and type(jd) == "table" and jd.sms then
+				local content = jd.sms.content or {}
+				local props = jd.sms.properties or {}
+				local state = props.state or ""
+				if state == "received" or state == "receiving" then
+					local ts_fmt, sort_key = format_iso_ts(props.timestamp)
+					local sender = (content.number and content.number ~= "--") and content.number or "Không rõ"
+					local text = (content.text and content.text ~= "--") and content.text or ""
+					messages[#messages + 1] = {
+						indices = { tonumber(sid) },
+						sender = sender,
+						timestamp = ts_fmt,
+						sort_key = sort_key,
+						text = text,
+						parts = 1,
+						unread = false,
+					}
+				end
+			end
+		end
+		table.sort(messages, function(a, b)
+			return (a.sort_key or "") > (b.sort_key or "")
+		end)
+		send_json({
+			ok = true,
+			action = "list",
+			port = "mmcli (MBIM)",
+			storage = {
+				mem = "MBIM",
+				used = #messages,
+				total = 30,
+			},
+			messages = messages,
+		})
+		return true
+
+	elseif action == "send" then
+		local to = trim(tostring(req.to or ""))
+		local text = tostring(req.text or "")
+		local digits_only = to:gsub("^%+", "")
+		if not to:match("^%+?[0-9]+$") or #digits_only < 2 or #digits_only > 20 then
+			send_json({ ok = false, action = "send", message = "Số điện thoại không hợp lệ (chỉ gồm chữ số, có thể bắt đầu bằng +)" })
+			return true
+		end
+		if trim(text) == "" then
+			send_json({ ok = false, action = "send", message = "Nội dung tin nhắn không được để trống" })
+			return true
+		end
+
+		local body_file = "/tmp/wwan_sms_body.txt"
+		if not write_file(body_file, text) then
+			send_json({ ok = false, action = "send", message = "Không thể tạo file tạm để gửi SMS" })
+			return true
+		end
+		local create_cmd = string.format(
+			"timeout 6 mmcli -m %s --messaging-create-sms=%s --messaging-create-sms-with-text=%s 2>&1",
+			mm_idx,
+			sh_quote("number='" .. to .. "'"),
+			sh_quote(body_file)
+		)
+		local cout = trim(run_cmd(create_cmd))
+		os.remove(body_file)
+		local sid = cout:match("/SMS/(%d+)")
+		if not sid then
+			send_json({ ok = false, action = "send", response = cout, message = "Không tạo được SMS qua MBIM: " .. cout })
+			return true
+		end
+		local sout = trim(run_cmd("timeout 20 mmcli -s " .. sid .. " --send 2>&1"))
+		local ok_send = sout:lower():match("successfully sent") ~= nil
+		if not ok_send then
+			run_cmd("timeout 4 mmcli -m " .. mm_idx .. " --messaging-delete-sms=" .. sid .. " 2>/dev/null")
+		end
+		send_json({
+			ok = ok_send,
+			action = "send",
+			parts = 1,
+			response = sout,
+			message = ok_send and ("Đã gửi tin nhắn tới " .. to) or ("Gửi tin nhắn thất bại: " .. sout),
+		})
+		return true
+
+	elseif action == "delete" then
+		local idxs = req.indices
+		if type(idxs) ~= "table" then
+			local single = tonumber(req.index)
+			if single then idxs = { single } else idxs = {} end
+		end
+		if #idxs == 0 then
+			send_json({ ok = false, action = "delete", message = "Thiếu chỉ mục tin nhắn cần xóa" })
+			return true
+		end
+		local ok_all = true
+		local last_out = ""
+		for _, idx in ipairs(idxs) do
+			local n = tonumber(idx)
+			if n and n >= 0 then
+				local r = trim(run_cmd("timeout 5 mmcli -m " .. mm_idx .. " --messaging-delete-sms=" .. tostring(math.floor(n)) .. " 2>&1"))
+				last_out = r
+				if not r:lower():match("successfully deleted") then ok_all = false end
+			end
+		end
+		send_json({
+			ok = ok_all,
+			action = "delete",
+			response = last_out,
+			message = ok_all and "Đã xóa tin nhắn" or ("Có lỗi khi xóa tin nhắn: " .. last_out),
+		})
+		return true
+
+	elseif action == "delete_all" then
+		local lout = run_cmd("timeout 4 mmcli -m " .. mm_idx .. " --messaging-list-sms 2>/dev/null")
+		local ok_all = true
+		local count = 0
+		for sid in lout:gmatch("/SMS/(%d+)") do
+			count = count + 1
+			local r = trim(run_cmd("timeout 5 mmcli -m " .. mm_idx .. " --messaging-delete-sms=" .. sid .. " 2>&1"))
+			if not r:lower():match("successfully deleted") then ok_all = false end
+		end
+		send_json({
+			ok = ok_all,
+			action = "delete_all",
+			message = ok_all and ("Đã xóa toàn bộ " .. tostring(count) .. " tin nhắn") or "Không thể xóa một số tin nhắn",
+		})
+		return true
+	end
+
+	return false
+end
+
+local req = read_request_json()
+local action = trim(tostring(req.action or "list"))
+
+-- On DW5829e, use ModemManager (MBIM cdc-wdm0) directly for SMS: zero AT port lockups & matches mt storage
+if is_dw5829_usb() then
+	local handled, mm_err = pcall(handle_mmcli_sms, req, action)
+	if handled and mm_err == true then
+		return
+	end
+	if not handled then
+		send_json({ ok = false, action = action, message = "Lỗi SMS MBIM: " .. tostring(mm_err) })
+		return
+	end
+end
+
+local locked = acquire_lock()
+if not locked then
+	send_json({ ok = false, action = action, message = "Cổng AT đang bận, vui lòng thử lại" })
+	return
+end
+
+local ok, err = pcall(function()
+	local port = pick_at_port()
+	if not port then
+		send_json({ ok = false, action = action, message = "Không tìm thấy cổng AT của modem" })
+		return
+	end
+
+	if action == "list" then
+		local cpms_raw = at_cmd(port, "AT+CPMS?", 3)
+		local mem1, used1, total1, _, _, _, mem3, used3, total3 = cpms_raw:match(
+			'%+CPMS:%s*"([^"]+)"%s*,%s*(%d+)%s*,%s*(%d+)%s*,%s*"([^"]+)"%s*,%s*(%d+)%s*,%s*(%d+)%s*,%s*"([^"]+)"%s*,%s*(%d+)%s*,%s*(%d+)'
+		)
+		local mem, used, total = mem1, used1, total1
+		if mem1 == "ME" and tonumber(used1) == 0 and mem3 == "SM" and tonumber(used3) and tonumber(used3) > 0 then
+			at_cmd(port, 'AT+CPMS="SM","SM","SM"', 3)
+			mem, used, total = mem3, used3, total3
+		end
+		local cmgl = at_batch_raw(port, { "AT+CMGF=0", "AT+CMGL=4" }, 6)
+
+		local parts = {}
+		local lines = {}
+		for line in cmgl:gmatch("[^\n]+") do lines[#lines + 1] = trim(line) end
+		local i = 1
+		while i <= #lines do
+			local idx, st = lines[i]:match("^%+CMGL:%s*(%d+)%s*,%s*(%d+)")
+			if idx and i + 1 <= #lines then
+				local pdu = lines[i + 1]
+				if pdu:match("^[0-9A-Fa-f]+$") then
+					local d = decode_pdu(pdu, tonumber(idx), tonumber(st))
+					if d then parts[#parts + 1] = d end
+					i = i + 2
+				else
+					i = i + 1
+				end
+			else
+				i = i + 1
+			end
+		end
+
+		-- Reassemble multipart messages
+		local groups = {}
+		local group_order = {}
+		local messages = {}
+		for _, p in ipairs(parts) do
+			if p.ref and p.total and p.total > 1 then
+				local key = p.sender .. "|" .. tostring(p.ref) .. "|" .. tostring(p.total)
+				if not groups[key] then
+					groups[key] = {}
+					group_order[#group_order + 1] = key
+				end
+				groups[key][#groups[key] + 1] = p
+			else
+				messages[#messages + 1] = {
+					indices = { p.index },
+					sender = p.sender,
+					timestamp = p.timestamp,
+					sort_key = p.sort_key,
+					text = p.text,
+					parts = 1,
+					unread = (p.status == 0),
+				}
+			end
+		end
+
+		for _, key in ipairs(group_order) do
+			local arr = groups[key]
+			table.sort(arr, function(a, b) return (a.seq or 0) < (b.seq or 0) end)
+			local texts = {}
+			local indices = {}
+			local unread = false
+			for _, p in ipairs(arr) do
+				texts[#texts + 1] = p.text
+				indices[#indices + 1] = p.index
+				if p.status == 0 then unread = true end
+			end
+			messages[#messages + 1] = {
+				indices = indices,
+				sender = arr[1].sender,
+				timestamp = arr[1].timestamp,
+				sort_key = arr[1].sort_key,
+				text = table.concat(texts),
+				parts = arr[1].total,
+				unread = unread,
+			}
+		end
+
+		table.sort(messages, function(a, b)
+			return (a.sort_key or "") > (b.sort_key or "")
+		end)
+
+		send_json({
+			ok = true,
+			action = "list",
+			port = port,
+			storage = {
+				mem = mem or "ME",
+				used = tonumber(used) or #parts,
+				total = tonumber(total) or 255,
+			},
+			messages = messages,
+		})
+
+	elseif action == "send" then
+		local to = trim(tostring(req.to or ""))
+		local text = tostring(req.text or "")
+		local digits_only = to:gsub("^%+", "")
+		if not to:match("^%+?[0-9]+$") or #digits_only < 2 or #digits_only > 20 then
+			send_json({ ok = false, action = "send", message = "Số điện thoại không hợp lệ (chỉ gồm chữ số, có thể bắt đầu bằng +)" })
+			return
+		end
+		if trim(text) == "" then
+			send_json({ ok = false, action = "send", message = "Nội dung tin nhắn không được để trống" })
+			return
+		end
+
+		local pdus = build_submit_pdus(to, text)
+		local last_out = ""
+		local all_ok = true
+		for _, item in ipairs(pdus) do
+			last_out = send_one_pdu(port, item.pdu, item.len)
+			if not last_out:match("SEND_OK") then
+				all_ok = false
+				break
+			end
+		end
+		send_json({
+			ok = all_ok,
+			action = "send",
+			parts = #pdus,
+			response = trim(last_out),
+			message = all_ok and ("Đã gửi tin nhắn tới " .. to .. " (" .. #pdus .. " phần)") or "Gửi tin nhắn thất bại — kiểm tra tài khoản SIM hoặc sóng",
+		})
+
+	elseif action == "delete" then
+		local idxs = req.indices
+		if type(idxs) ~= "table" then
+			local single = tonumber(req.index)
+			if single then idxs = { single } else idxs = {} end
+		end
+		if #idxs == 0 then
+			send_json({ ok = false, action = "delete", message = "Thiếu chỉ mục tin nhắn cần xóa" })
+			return
+		end
+		local ok_all = true
+		for _, idx in ipairs(idxs) do
+			local n = tonumber(idx)
+			if n and n >= 0 and n < 1000 then
+				local r = at_cmd(port, string.format("AT+CMGD=%d", math.floor(n)), 3)
+				if not r:match("OK") then ok_all = false end
+			end
+		end
+		send_json({
+			ok = ok_all,
+			action = "delete",
+			message = ok_all and "Đã xóa tin nhắn" or "Có lỗi khi xóa một số phần tin nhắn",
+		})
+
+	elseif action == "delete_all" then
+		local r = at_cmd(port, "AT+CMGD=1,4", 6)
+		local success = r:match("OK") ~= nil
+		if not success then
+			-- Fallback for SIMs where slot 1 is empty: query occupied slots via AT+CMGD=?
+			local q = at_cmd(port, "AT+CMGD=?", 4)
+			local list_str = q:match("%+CMGD:%s*%(([%d,%s]+)%)")
+			if list_str then
+				success = true
+				for id_s in list_str:gmatch("(%d+)") do
+					local dr = at_cmd(port, "AT+CMGD=" .. id_s, 3)
+					if not dr:match("OK") then success = false end
+				end
+			end
+		end
+		send_json({
+			ok = success,
+			action = "delete_all",
+			response = trim(r),
+			message = success and "Đã xóa toàn bộ tin nhắn trong bộ nhớ" or "Không thể xóa toàn bộ tin nhắn",
+		})
+
+	else
+		send_json({ ok = false, action = action, message = "Action không hợp lệ: " .. action })
+	end
+end)
+
+release_lock()
+
+if not ok then
+	send_json({ ok = false, action = action, message = "Lỗi nội bộ: " .. tostring(err) })
+end

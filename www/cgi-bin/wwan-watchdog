@@ -1,0 +1,250 @@
+#!/usr/bin/lua
+-- Ping Watchdog Configuration & Test CGI for WG3526 BY NTC Dashboard
+
+local json = require("luci.jsonc")
+require("wwan_auth").require_auth()
+
+local CONF_FILE = "/etc/wwan-watchdog.conf"
+local STATE_FILE = "/tmp/wwan_watchdog_state.json"
+local LOG_FILE = "/tmp/wwan_watchdog.log"
+
+local function send_json(tbl)
+	io.write("Content-Type: application/json; charset=utf-8\r\n")
+	io.write("Cache-Control: no-cache, no-store, must-revalidate\r\n")
+	io.write("Pragma: no-cache\r\n")
+	io.write("Expires: 0\r\n\r\n")
+	io.write(json.stringify(tbl, false))
+	io.write("\n")
+end
+
+local function trim(s)
+	if not s then return "" end
+	return (s:gsub("^%s+", ""):gsub("%s+$", ""))
+end
+
+local function read_file(path)
+	local f = io.open(path, "r")
+	if not f then return nil end
+	local s = f:read("*a")
+	f:close()
+	return s
+end
+
+local function write_file(path, content)
+	local f = io.open(path, "w")
+	if not f then return false end
+	f:write(content)
+	f:close()
+	return true
+end
+
+local function run_cmd(cmd)
+	local p = io.popen(cmd)
+	if not p then return "" end
+	local out = p:read("*a") or ""
+	p:close()
+	return out
+end
+
+local function sh_quote(s)
+	return "'" .. tostring(s):gsub("'", "'\\''") .. "'"
+end
+
+local function is_valid_host(h)
+	if not h or #h < 1 or #h > 64 then return false end
+	return h:match("^[%w%.%-]+$") ~= nil
+end
+
+local function is_running()
+	local out = trim(run_cmd("ps w | grep '[u]sr/sbin/wwan-watchdog' 2>/dev/null"))
+	return out ~= ""
+end
+
+local function load_conf()
+	local cfg = {
+		enabled = true,
+		host1 = "8.8.8.8",
+		host2 = "1.1.1.1",
+		interval = 60,
+		fails = 2,
+		cooldown = 180,
+		mode = "smart_escalate",
+	}
+	local txt = read_file(CONF_FILE)
+	if not txt then return cfg end
+	for line in txt:gmatch("[^\n]+") do
+		local k, v = line:match("^([A-Z0-9_]+)=(.*)$")
+		if k and v then
+			v = trim(v):gsub('^"(.*)"$', "%1"):gsub("^'(.*)'$", "%1")
+			if k == "ENABLED" then cfg.enabled = (v == "1")
+			elseif k == "HOST1" and v ~= "" then cfg.host1 = v
+			elseif k == "HOST2" then cfg.host2 = v
+			elseif k == "INTERVAL" and tonumber(v) then cfg.interval = tonumber(v)
+			elseif k == "FAILS" and tonumber(v) then cfg.fails = tonumber(v)
+			elseif k == "COOLDOWN" and tonumber(v) then cfg.cooldown = tonumber(v)
+			elseif k == "ACTION" and v ~= "" then cfg.mode = v
+			end
+		end
+	end
+	return cfg
+end
+
+local function load_state()
+	local txt = read_file(STATE_FILE)
+	if not txt then return nil end
+	local ok, d = pcall(json.parse, txt)
+	if ok and type(d) == "table" then return d end
+	return nil
+end
+
+local function read_request_json()
+	local method = os.getenv("REQUEST_METHOD") or "GET"
+	if method ~= "POST" then return nil end
+	local clen = tonumber(os.getenv("CONTENT_LENGTH") or "0") or 0
+	if clen <= 0 or clen > 16384 then return nil end
+	local body = trim(io.read(clen) or "")
+	if body == "" then return nil end
+	local ok, data = pcall(json.parse, body)
+	if ok and type(data) == "table" then return data end
+	return nil
+end
+
+local function get_full_status()
+	local cfg = load_conf()
+	return {
+		ok = true,
+		enabled = cfg.enabled,
+		running = is_running(),
+		host1 = cfg.host1,
+		host2 = cfg.host2,
+		interval = cfg.interval,
+		fails = cfg.fails,
+		cooldown = cfg.cooldown,
+		mode = cfg.mode,
+		state = load_state(),
+		log = trim(read_file(LOG_FILE) or ""),
+	}
+end
+
+local ALLOWED_MODES = { smart_escalate = true, modem_reset = true, modem_reboot = true, router_reboot = true }
+
+local ok, err = pcall(function()
+	local method = os.getenv("REQUEST_METHOD") or "GET"
+	if method == "POST" then
+		local req = read_request_json()
+		if not req then
+			send_json({ ok = false, message = "Dữ liệu gửi lên không hợp lệ" })
+			return
+		end
+		local action = trim(tostring(req.action or "save"))
+
+		if action == "test_ping" then
+			local h1 = trim(tostring(req.host1 or "8.8.8.8"))
+			local h2 = trim(tostring(req.host2 or ""))
+			local results = {}
+			for _, h in ipairs({ h1, h2 }) do
+				if h ~= "" then
+					if not is_valid_host(h) then
+						results[#results + 1] = { host = h, ok = false, text = "Host không hợp lệ" }
+					else
+						local out = run_cmd("ping -c 1 -W 2 " .. sh_quote(h) .. " 2>&1")
+						local rtt = out:match("time=([%d%.]+%s*ms)")
+						local ping_ok = (rtt ~= nil) or (out:match("1 packets received") ~= nil)
+						results[#results + 1] = {
+							host = h,
+							ok = ping_ok,
+							rtt = rtt,
+							text = ping_ok and ("OK (" .. (rtt or "phản hồi") .. ")") or "Mất gói / Timeout",
+						}
+					end
+				end
+			end
+			send_json({ ok = true, action = "test_ping", results = results })
+			return
+		end
+
+		if action == "clear_log" then
+			os.remove(LOG_FILE)
+			local st = get_full_status()
+			st.message = "Đã xóa nhật ký Watchdog"
+			send_json(st)
+			return
+		end
+
+		if action == "save" then
+			local enabled = (req.enabled == true or req.enabled == "true" or req.enabled == 1 or req.enabled == "1")
+			local h1 = trim(tostring(req.host1 or "8.8.8.8"))
+			local h2 = trim(tostring(req.host2 or ""))
+			local interval = tonumber(req.interval) or 60
+			local fails = tonumber(req.fails) or 3
+			local cooldown = tonumber(req.cooldown) or 180
+			local mode = trim(tostring(req.mode or "modem_reset"))
+
+			if not is_valid_host(h1) then
+				send_json({ ok = false, message = "Host 1 không hợp lệ (chỉ gồm IP hoặc tên miền)" })
+				return
+			end
+			if h2 ~= "" and not is_valid_host(h2) then
+				send_json({ ok = false, message = "Host 2 không hợp lệ" })
+				return
+			end
+			if interval < 15 or interval > 3600 then
+				send_json({ ok = false, message = "Chu kỳ kiểm tra phải từ 15 đến 3600 giây" })
+				return
+			end
+			if fails < 1 or fails > 20 then
+				send_json({ ok = false, message = "Số lần lỗi liên tiếp phải từ 1 đến 20" })
+				return
+			end
+			if cooldown < 30 or cooldown > 1800 then
+				send_json({ ok = false, message = "Thời gian chờ sau reboot phải từ 30 đến 1800 giây" })
+				return
+			end
+			if not ALLOWED_MODES[mode] then
+				send_json({ ok = false, message = "Hành động không hợp lệ" })
+				return
+			end
+
+			local content = table.concat({
+				"ENABLED=" .. (enabled and "1" or "0"),
+				"HOST1=" .. h1,
+				"HOST2=" .. h2,
+				"INTERVAL=" .. tostring(math.floor(interval)),
+				"FAILS=" .. tostring(math.floor(fails)),
+				"COOLDOWN=" .. tostring(math.floor(cooldown)),
+				"ACTION=" .. mode,
+				"",
+			}, "\n")
+
+			if not write_file(CONF_FILE, content) then
+				send_json({ ok = false, message = "Không thể lưu " .. CONF_FILE })
+				return
+			end
+
+			if enabled then
+				os.execute("/etc/init.d/wwan-watchdog enable >/dev/null 2>&1")
+				os.execute("/etc/init.d/wwan-watchdog restart >/dev/null 2>&1")
+			else
+				os.execute("/etc/init.d/wwan-watchdog stop >/dev/null 2>&1")
+				os.execute("/etc/init.d/wwan-watchdog disable >/dev/null 2>&1")
+				os.remove(STATE_FILE)
+			end
+
+			local st = get_full_status()
+			st.message = enabled
+				and "Đã bật Ping Watchdog (tự khởi động cùng router)"
+				or "Đã tắt Ping Watchdog"
+			send_json(st)
+			return
+		end
+
+		send_json({ ok = false, message = "Action không hợp lệ: " .. action })
+		return
+	end
+
+	send_json(get_full_status())
+end)
+
+if not ok then
+	send_json({ ok = false, message = "Lỗi nội bộ: " .. tostring(err) })
+end

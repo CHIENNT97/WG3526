@@ -1,0 +1,312 @@
+#!/usr/bin/lua
+-- Dell DW5829e (T77W968 Snapdragon X20 LTE) Band Lock & Control Action CGI
+
+local json = require("luci.jsonc")
+require("wwan_auth").require_auth()
+local ok_nx, nixio = pcall(require, "nixio")
+
+local CACHE_FILE = "/tmp/wwan_cache.json"
+local STATIC_CACHE_FILE = "/tmp/wwan_static_cache.json"
+local LOCK_DIR = "/tmp/wwan_status.lock"
+
+local function send_json(tbl)
+	io.write("Content-Type: application/json; charset=utf-8\r\n")
+	io.write("Cache-Control: no-cache, no-store, must-revalidate\r\n")
+	io.write("Pragma: no-cache\r\n")
+	io.write("Expires: 0\r\n\r\n")
+	io.write(json.stringify(tbl, false))
+	io.write("\n")
+end
+
+local function trim(s)
+	if not s then return "" end
+	return (s:gsub("^%s+", ""):gsub("%s+$", ""))
+end
+
+local function file_exists(path)
+	local f = io.open(path, "r")
+	if f then
+		f:close()
+		return true
+	end
+	return false
+end
+
+local function read_file(path)
+	local f = io.open(path, "r")
+	if not f then return nil end
+	local s = f:read("*a")
+	f:close()
+	return s
+end
+
+local function write_file(path, content)
+	local f = io.open(path, "w")
+	if not f then return false end
+	f:write(content)
+	f:close()
+	return true
+end
+
+local function run_cmd(cmd)
+	local p = io.popen(cmd)
+	if not p then return "" end
+	local out = p:read("*a") or ""
+	p:close()
+	return out
+end
+
+local function sh_quote(s)
+	return "'" .. tostring(s):gsub("'", "'\\''") .. "'"
+end
+
+local function acquire_lock()
+	local now = os.time()
+	local ts_str = read_file(LOCK_DIR .. "/ts")
+	if ts_str then
+		local ts = tonumber(trim(ts_str)) or 0
+		if now - ts > 15 then
+			os.execute("rm -rf " .. LOCK_DIR .. " 2>/dev/null")
+		end
+	end
+	for _ = 1, 30 do
+		local ok = os.execute("mkdir " .. LOCK_DIR .. " 2>/dev/null")
+		if ok == 0 or ok == true then
+			write_file(LOCK_DIR .. "/ts", tostring(os.time()))
+			return true
+		end
+		if ok_nx and nixio and nixio.nanosleep then
+			nixio.nanosleep(0, 120000000)
+		else
+			os.execute("sleep 1")
+		end
+	end
+	return false
+end
+
+local function release_lock()
+	os.execute("rm -rf " .. LOCK_DIR .. " 2>/dev/null")
+end
+
+local function at_cmd(port, cmd, timeout_sec)
+	timeout_sec = timeout_sec or 4
+	local full = string.format(
+		"printf '%%s\\n' %s | timeout %d atinout - %s - 2>/dev/null",
+		sh_quote(cmd),
+		timeout_sec,
+		sh_quote(port)
+	)
+	local out = run_cmd(full)
+	return out:gsub("\r", "")
+end
+
+local function pick_dw5829_port()
+	for _, p in ipairs({ "/dev/ttyUSB1", "/dev/ttyUSB0" }) do
+		if file_exists(p) then
+			local resp = at_cmd(p, "AT", 2)
+			if resp:match("OK") then return p end
+		end
+	end
+	return nil
+end
+
+local function get_mm_index()
+	local list = run_cmd("timeout 3 mmcli -L 2>/dev/null")
+	return list:match("/Modem/(%d+)")
+end
+
+local function clear_caches()
+	os.remove(CACHE_FILE)
+	os.remove(STATIC_CACHE_FILE)
+end
+
+local function read_request_json()
+	local clen = tonumber(os.getenv("CONTENT_LENGTH") or "0") or 0
+	local body = ""
+	if clen > 0 and clen < 65536 then
+		body = io.read(clen) or ""
+	end
+	body = trim(body)
+	if body ~= "" then
+		local ok, data = pcall(json.parse, body)
+		if ok and type(data) == "table" then return data end
+	end
+	local q = os.getenv("QUERY_STRING") or ""
+	local params = {}
+	for k, v in q:gmatch("([^&=]+)=([^&=]*)") do
+		params[k] = v:gsub("+", " "):gsub("%%(%x%x)", function(h)
+			return string.char(tonumber(h, 16))
+		end)
+	end
+	return params
+end
+
+local req = read_request_json()
+local action = trim(tostring(req.action or ""))
+
+if action == "" then
+	send_json({ ok = false, message = "Thiếu tham số action" })
+	return
+end
+
+local locked = acquire_lock()
+if not locked then
+	send_json({ ok = false, action = action, message = "Cổng AT đang bận, vui lòng thử lại" })
+	return
+end
+
+local ok, err = pcall(function()
+	if action == "set_bands" then
+		local mm_idx = get_mm_index()
+		if not mm_idx then
+			send_json({ ok = false, action = action, message = "ModemManager chưa nhận diện DW5829e" })
+			return
+		end
+		local is_default = (req.default == true or req.default == "true")
+		local arg_bands = "any"
+		local labels = {}
+		if not is_default then
+			if type(req.bands) ~= "table" or #req.bands == 0 then
+				send_json({ ok = false, action = action, message = "Vui lòng chọn ít nhất 1 band LTE" })
+				return
+			end
+			local seen = {}
+			local sorted = {}
+			for _, bval in ipairs(req.bands) do
+				local b = tonumber(bval)
+				if b and b >= 1 and b <= 66 and math.floor(b) == b and not seen[b] then
+					seen[b] = true
+					sorted[#sorted + 1] = b
+				end
+			end
+			if #sorted == 0 then
+				send_json({ ok = false, action = action, message = "Danh sách band LTE không hợp lệ" })
+				return
+			end
+			table.sort(sorted)
+			local mm_bands = {}
+			for _, b in ipairs(sorted) do
+				mm_bands[#mm_bands + 1] = "eutran-" .. tostring(b)
+				labels[#labels + 1] = "B" .. tostring(b)
+			end
+			arg_bands = table.concat(mm_bands, "|")
+		end
+		local cmd = string.format("timeout 6 mmcli -m %s --set-current-bands=%s 2>&1", mm_idx, sh_quote(arg_bands))
+		local resp = trim(run_cmd(cmd))
+		clear_caches()
+		local success = resp:lower():match("successfully") ~= nil
+		local msg_ok = is_default
+			and "Đã khôi phục tất cả Band LTE mặc định cho DW5829e"
+			or ("Đã khóa Band LTE DW5829e: " .. table.concat(labels, ", "))
+		send_json({
+			ok = success,
+			action = action,
+			cmd = cmd,
+			response = resp,
+			message = success and msg_ok or ("DW5829e từ chối đặt Band: " .. resp),
+		})
+
+	elseif action == "set_mode" then
+		local mm_idx = get_mm_index()
+		if not mm_idx then
+			send_json({ ok = false, action = action, message = "ModemManager chưa nhận diện DW5829e" })
+			return
+		end
+		local mode = trim(tostring(req.mode or "auto"))
+		local cmd = nil
+		local label = nil
+		if mode == "auto" then
+			cmd = string.format("timeout 6 mmcli -m %s --set-allowed-modes='3g|4g' --set-preferred-mode='4g' 2>&1", mm_idx)
+			label = "Auto (3G/4G ưu tiên 4G)"
+		elseif mode == "4g" then
+			cmd = string.format("timeout 6 mmcli -m %s --set-allowed-modes='4g' 2>&1", mm_idx)
+			label = "Chỉ 4G LTE"
+		elseif mode == "3g" then
+			cmd = string.format("timeout 6 mmcli -m %s --set-allowed-modes='3g' 2>&1", mm_idx)
+			label = "Chỉ 3G WCDMA"
+		else
+			send_json({ ok = false, action = action, message = "Chế độ mạng không hợp lệ" })
+			return
+		end
+		local resp = trim(run_cmd(cmd))
+		clear_caches()
+		local success = resp:lower():match("successfully") ~= nil
+		send_json({
+			ok = success,
+			action = action,
+			response = resp,
+			message = success and ("Đã đặt chế độ mạng DW5829e: " .. label) or ("Lỗi đổi chế độ mạng: " .. resp),
+		})
+
+	elseif action == "reset_rf" then
+		local port = pick_dw5829_port()
+		if not port then
+			send_json({ ok = false, action = action, message = "Không tìm thấy cổng AT của DW5829e" })
+			return
+		end
+		local r0 = trim(at_cmd(port, "AT+CFUN=0", 5))
+		os.execute("sleep 2")
+		local r1 = trim(at_cmd(port, "AT+CFUN=1", 5))
+		os.execute("ifup 4G_DW5829 >/dev/null 2>&1 &")
+		clear_caches()
+		local success = (r1:match("OK") ~= nil)
+		send_json({
+			ok = success,
+			action = action,
+			port = port,
+			response = r0 .. "\n---\n" .. r1,
+			message = success and "Đã reset sóng DW5829e (CFUN=0/1), đang kết nối lại..." or "Lỗi khi reset sóng DW5829e",
+		})
+
+	elseif action == "reboot_modem" then
+		local port = pick_dw5829_port()
+		if not port then
+			send_json({ ok = false, action = action, message = "Không tìm thấy cổng AT của DW5829e" })
+			return
+		end
+		local resp = trim(at_cmd(port, "AT+CFUN=1,1", 4))
+		clear_caches()
+		local success = resp:match("OK") ~= nil
+		send_json({
+			ok = success,
+			action = action,
+			port = port,
+			response = resp,
+			message = success and "Đã gửi lệnh khởi động lại DW5829e (CFUN=1,1), chờ 25-35s để modem lên lại" or "Lỗi khi gửi lệnh khởi động lại",
+		})
+
+	elseif action == "at_cmd" then
+		local cmd = trim(tostring(req.cmd or ""))
+		if cmd == "" or #cmd > 120 or not cmd:match('^[Aa][Tt][%w%+%^%?=,"%-_/%.:]*$') then
+			send_json({ ok = false, action = action, message = "Lệnh AT không hợp lệ hoặc chứa ký tự không được phép" })
+			return
+		end
+		if cmd:upper():match("^AT%+CGSN") then
+			send_json({ ok = false, action = action, message = "AT+CGSN bị treo trên firmware DW5829e — vui lòng dùng ATI để xem IMEI" })
+			return
+		end
+		local port = pick_dw5829_port()
+		if not port then
+			send_json({ ok = false, action = action, message = "Không tìm thấy cổng AT của DW5829e" })
+			return
+		end
+		local resp = trim(at_cmd(port, cmd, 4))
+		send_json({
+			ok = true,
+			action = action,
+			port = port,
+			cmd = cmd,
+			response = resp,
+			message = "Đã thực thi " .. cmd,
+		})
+
+	else
+		send_json({ ok = false, action = action, message = "Action không được hỗ trợ: " .. action })
+	end
+end)
+
+release_lock()
+
+if not ok then
+	send_json({ ok = false, action = action, message = "Lỗi nội bộ: " .. tostring(err) })
+end

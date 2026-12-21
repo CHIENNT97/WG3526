@@ -1,0 +1,298 @@
+#!/usr/bin/lua
+-- EC20F Control Action CGI Backend for OpenWrt/XWRT
+
+local json = require("luci.jsonc")
+require("wwan_auth").require_auth()
+
+local CACHE_FILE = "/tmp/wwan_cache.json"
+local STATIC_CACHE_FILE = "/tmp/wwan_static_cache.json"
+local LOCK_DIR = "/tmp/wwan_status.lock"
+local DEFAULT_GSM_MASK = "0x493"
+local DEFAULT_LTE_MASK = "1e200000095"
+local DEFAULT_TDS_MASK = "0x21"
+
+local function send_json(tbl)
+	io.write("Content-Type: application/json; charset=utf-8\r\n")
+	io.write("Cache-Control: no-cache, no-store, must-revalidate\r\n")
+	io.write("Pragma: no-cache\r\n")
+	io.write("Expires: 0\r\n\r\n")
+	io.write(json.stringify(tbl, false))
+	io.write("\n")
+end
+
+local function trim(s)
+	if not s then return "" end
+	return (s:gsub("^%s+", ""):gsub("%s+$", ""))
+end
+
+local function file_exists(path)
+	local f = io.open(path, "r")
+	if f then
+		f:close()
+		return true
+	end
+	return false
+end
+
+local function read_file(path)
+	local f = io.open(path, "r")
+	if not f then return nil end
+	local content = f:read("*a")
+	f:close()
+	return content
+end
+
+local function write_file(path, content)
+	local f = io.open(path, "w")
+	if not f then return false end
+	f:write(content)
+	f:close()
+	return true
+end
+
+local function run_cmd(cmd)
+	local p = io.popen(cmd)
+	if not p then return "" end
+	local out = p:read("*a") or ""
+	p:close()
+	return out
+end
+
+local function sh_quote(s)
+	return "'" .. tostring(s):gsub("'", "'\\''") .. "'"
+end
+
+local function acquire_lock()
+	local now = os.time()
+	local ts_str = read_file(LOCK_DIR .. "/ts")
+	if ts_str then
+		local ts = tonumber(trim(ts_str)) or 0
+		if now - ts > 15 then
+			os.execute("rm -rf " .. LOCK_DIR .. " 2>/dev/null")
+		end
+	end
+	for _ = 1, 30 do
+		local ok = os.execute("mkdir " .. LOCK_DIR .. " 2>/dev/null")
+		if ok == 0 or ok == true then
+			write_file(LOCK_DIR .. "/ts", tostring(os.time()))
+			return true
+		end
+		os.execute("usleep 150000 2>/dev/null || sleep 1")
+	end
+	return false
+end
+
+local function release_lock()
+	os.execute("rm -rf " .. LOCK_DIR .. " 2>/dev/null")
+end
+
+local function at_cmd(port, cmd, timeout_sec)
+	timeout_sec = timeout_sec or 3
+	local full = string.format(
+		"printf '%%s\\n' %s | timeout %d atinout - %s - 2>/dev/null",
+		sh_quote(cmd),
+		timeout_sec,
+		sh_quote(port)
+	)
+	local out = run_cmd(full)
+	return out:gsub("\r", "")
+end
+
+local function pick_ec20_port()
+	for _, p in ipairs({ "/dev/ttyUSB3", "/dev/ttyUSB2", "/dev/ttyUSB1" }) do
+		if file_exists(p) then
+			local resp = at_cmd(p, "ATI", 2)
+			if resp:match("EC20") or resp:match("Quectel") or resp:match("OK") then
+				return p
+			end
+		end
+	end
+	return nil
+end
+
+local function bands_to_hex(seen, max_band)
+	local hex_chars = "0123456789abcdef"
+	local num_nibbles = math.ceil(max_band / 4)
+	local out = ""
+	for nib = num_nibbles - 1, 0, -1 do
+		local val = 0
+		for bit = 0, 3 do
+			local b = nib * 4 + bit + 1
+			if seen[b] then
+				val = val + (2 ^ bit)
+			end
+		end
+		out = out .. hex_chars:sub(val + 1, val + 1)
+	end
+	out = out:gsub("^0+", "")
+	if out == "" then return "0" end
+	return out
+end
+
+local function read_request_json()
+	local clen = tonumber(os.getenv("CONTENT_LENGTH") or "0") or 0
+	local body = ""
+	if clen > 0 and clen < 65536 then
+		body = io.read(clen) or ""
+	end
+	body = trim(body)
+	if body ~= "" then
+		local ok, data = pcall(json.parse, body)
+		if ok and type(data) == "table" then
+			return data
+		end
+	end
+	local q = os.getenv("QUERY_STRING") or ""
+	local params = {}
+	for k, v in q:gmatch("([^&=]+)=([^&=]*)") do
+		params[k] = v:gsub("+", " "):gsub("%%(%x%x)", function(h)
+			return string.char(tonumber(h, 16))
+		end)
+	end
+	return params
+end
+
+local req = read_request_json()
+local action = trim(tostring(req.action or ""))
+
+if action == "" then
+	send_json({ ok = false, message = "Thiếu tham số action" })
+	return
+end
+
+local locked = acquire_lock()
+if not locked then
+	send_json({ ok = false, action = action, message = "Cổng AT đang bận, vui lòng thử lại" })
+	return
+end
+
+local ok, err = pcall(function()
+	local port = pick_ec20_port()
+	if not port then
+		send_json({ ok = false, action = action, message = "Không tìm thấy cổng AT của EC20F" })
+		return
+	end
+
+	if action == "set_nwscanmode" then
+		local mode = tonumber(req.mode)
+		if not mode or mode < 0 or mode > 3 or math.floor(mode) ~= mode then
+			send_json({ ok = false, action = action, message = "Chế độ mạng không hợp lệ (chỉ chấp nhận 0..3)" })
+			return
+		end
+		local resp = trim(at_cmd(port, string.format('AT+QCFG="nwscanmode",%d,1', mode), 4))
+		os.remove(CACHE_FILE)
+		os.remove(STATIC_CACHE_FILE)
+		local success = resp:match("OK") ~= nil
+		local names = { [0] = "Auto", [1] = "GSM Only", [2] = "WCDMA Only", [3] = "LTE Only" }
+		send_json({
+			ok = success,
+			action = action,
+			port = port,
+			response = resp,
+			message = success and ("Đã đặt chế độ mạng: " .. names[mode]) or "Modem từ chối đổi chế độ mạng",
+		})
+
+	elseif action == "set_bands" then
+		local lte_hex = nil
+		local band_labels = {}
+		local is_default = (req.default == true or req.default == "true")
+		if is_default then
+			lte_hex = DEFAULT_LTE_MASK
+		else
+			if type(req.bands) ~= "table" or #req.bands == 0 then
+				send_json({ ok = false, action = action, message = "Vui lòng chọn ít nhất 1 band LTE" })
+				return
+			end
+			local seen = {}
+			local max_band = 0
+			local sorted = {}
+			for _, bval in ipairs(req.bands) do
+				local b = tonumber(bval)
+				if b and b >= 1 and b <= 64 and math.floor(b) == b and not seen[b] then
+					seen[b] = true
+					sorted[#sorted + 1] = b
+					if b > max_band then max_band = b end
+				end
+			end
+			if max_band == 0 then
+				send_json({ ok = false, action = action, message = "Danh sách band LTE không hợp lệ" })
+				return
+			end
+			table.sort(sorted)
+			for _, b in ipairs(sorted) do band_labels[#band_labels + 1] = "B" .. tostring(b) end
+			lte_hex = bands_to_hex(seen, max_band)
+		end
+
+		-- Quectel EC20F syntax: AT+QCFG="band",<gsm/wcdma:0=unchanged>,<lte_hex_no_0x>,<tds:0=unchanged>,<effect:1=immediate>
+		local cmd = string.format('AT+QCFG="band",0,%s,0,1', lte_hex)
+		local resp = trim(at_cmd(port, cmd, 5))
+		os.remove(CACHE_FILE)
+		os.remove(STATIC_CACHE_FILE)
+		local success = resp:match("OK") ~= nil
+		local msg_ok = is_default
+			and "Đã khôi phục tất cả Band LTE mặc định"
+			or ("Đã khóa Band LTE: " .. table.concat(band_labels, ", "))
+		send_json({
+			ok = success,
+			action = action,
+			port = port,
+			cmd = cmd,
+			lte_mask = "0x" .. lte_hex,
+			response = resp,
+			message = success and msg_ok or ("Modem từ chối đặt Band LTE: " .. resp),
+		})
+
+	elseif action == "reset_rf" then
+		local r0 = trim(at_cmd(port, "AT+CFUN=0", 5))
+		os.execute("sleep 1")
+		local r1 = trim(at_cmd(port, "AT+CFUN=1", 5))
+		os.remove(CACHE_FILE)
+		os.remove(STATIC_CACHE_FILE)
+		local success = (r1:match("OK") ~= nil)
+		send_json({
+			ok = success,
+			action = action,
+			port = port,
+			response = r0 .. "\n---\n" .. r1,
+			message = success and "Đã reset sóng EC20F (CFUN=0/1), đang kết nối lại..." or "Lỗi khi reset sóng EC20F",
+		})
+
+	elseif action == "reboot_modem" then
+		local resp = trim(at_cmd(port, "AT+CFUN=1,1", 4))
+		os.remove(CACHE_FILE)
+		os.remove(STATIC_CACHE_FILE)
+		local success = resp:match("OK") ~= nil
+		send_json({
+			ok = success,
+			action = action,
+			port = port,
+			response = resp,
+			message = success and "Đã gửi lệnh khởi động lại EC20F (CFUN=1,1), chờ 20-30s để modem lên lại" or "Lỗi khi gửi lệnh khởi động lại",
+		})
+
+	elseif action == "at_cmd" then
+		local cmd = trim(tostring(req.cmd or ""))
+		if cmd == "" or #cmd > 120 or not cmd:match('^[Aa][Tt][%w%+%^%?=,"%-_/%.:]*$') then
+			send_json({ ok = false, action = action, message = "Lệnh AT không hợp lệ hoặc chứa ký tự không được phép" })
+			return
+		end
+		local resp = trim(at_cmd(port, cmd, 4))
+		send_json({
+			ok = true,
+			action = action,
+			port = port,
+			cmd = cmd,
+			response = resp,
+			message = "Đã thực thi " .. cmd,
+		})
+
+	else
+		send_json({ ok = false, action = action, message = "Action không được hỗ trợ: " .. action })
+	end
+end)
+
+release_lock()
+
+if not ok then
+	send_json({ ok = false, action = action, message = "Lỗi nội bộ: " .. tostring(err) })
+end

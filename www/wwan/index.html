@@ -1,0 +1,2994 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0b1020">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<title>WG3526 BY NTC — DW5829e / L860-GL / EC20F</title>
+<style>
+  :root {
+    --bg: #0b1020;
+    --bg-2: #11182c;
+    --card: #151e36;
+    --card-border: rgba(148, 163, 184, 0.14);
+    --text: #e6ecf8;
+    --muted: #8fa0bf;
+    --good: #22c55e;
+    --warn: #f59e0b;
+    --bad: #ef4444;
+    --dw: #38bdf8;
+    --dw-soft: rgba(56, 189, 248, 0.14);
+    --l860: #a78bfa;
+    --l860-soft: rgba(167, 139, 250, 0.14);
+    --ec20: #34d399;
+    --ec20-soft: rgba(52, 211, 153, 0.14);
+    --radius: 16px;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+    background: radial-gradient(circle at top right, #162244 0%, var(--bg) 52%);
+    color: var(--text);
+    min-height: 100vh;
+    padding: 18px 16px 40px;
+    line-height: 1.45;
+  }
+  .wrap { max-width: 1180px; margin: 0 auto; }
+
+  /* Header */
+  .topbar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    margin-bottom: 18px;
+  }
+  .brand { display: flex; align-items: center; gap: 12px; }
+  .brand-icon {
+    width: 40px; height: 40px; border-radius: 12px;
+    background: linear-gradient(135deg, #0ea5e9, #10b981);
+    display: grid; place-items: center;
+    font-weight: 800; font-size: 16px; color: #fff;
+    box-shadow: 0 6px 20px rgba(14, 165, 233, 0.25);
+  }
+  .brand h1 { font-size: 19px; font-weight: 700; letter-spacing: -0.01em; }
+  .brand p { font-size: 12px; color: var(--muted); }
+  .controls { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+  .btn, .sel {
+    background: var(--card);
+    color: var(--text);
+    border: 1px solid var(--card-border);
+    border-radius: 10px;
+    padding: 7px 12px;
+    font-size: 13px;
+    cursor: pointer;
+    text-decoration: none;
+    transition: border-color .15s, background .15s;
+  }
+  .btn:hover, .sel:hover { border-color: rgba(148, 163, 184, 0.35); background: #1a2542; }
+  .stamp { font-size: 12px; color: var(--muted); padding: 0 4px; }
+
+  /* Card switcher strip */
+  .switcher {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 10px;
+    margin-bottom: 14px;
+  }
+  .card-pill {
+    background: var(--card);
+    border: 1px solid var(--card-border);
+    border-radius: 12px;
+    padding: 10px 14px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    cursor: pointer;
+    transition: border-color .2s, box-shadow .2s;
+  }
+  .card-pill:hover { border-color: rgba(255,255,255,0.22); }
+  .card-pill .name { font-size: 14px; font-weight: 700; }
+  .pill-badge {
+    display: inline-flex; align-items: center; gap: 6px;
+    font-size: 11.5px; font-weight: 600;
+    padding: 4px 10px; border-radius: 999px;
+    background: rgba(148, 163, 184, 0.12);
+    color: var(--muted);
+    white-space: nowrap;
+  }
+  .dot { width: 7px; height: 7px; border-radius: 50%; background: #64748b; }
+  .pill-badge.active { background: rgba(34, 197, 94, 0.16); color: #86efac; }
+  .pill-badge.active .dot { background: var(--good); box-shadow: 0 0 8px var(--good); animation: pulse 1.8s infinite; }
+  @keyframes pulse { 0%,100% { opacity: 1; } 50% { opacity: 0.4; } }
+
+  .card-pill[data-card="dw5829"].selected { border-color: var(--dw); box-shadow: 0 0 0 1px var(--dw), 0 8px 24px rgba(56,189,248,0.14); }
+  .card-pill[data-card="l860"].selected { border-color: var(--l860); box-shadow: 0 0 0 1px var(--l860), 0 8px 24px rgba(167,139,250,0.14); }
+  .card-pill[data-card="ec20f"].selected { border-color: var(--ec20); box-shadow: 0 0 0 1px var(--ec20), 0 8px 24px rgba(52,211,153,0.14); }
+
+  /* Banner */
+  .banner {
+    display: none;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    background: rgba(245, 158, 11, 0.13);
+    border: 1px solid rgba(245, 158, 11, 0.35);
+    color: #fde68a;
+    border-radius: 12px;
+    padding: 10px 14px;
+    margin-bottom: 16px;
+    font-size: 13px;
+  }
+  .banner.show { display: flex; }
+  .banner button {
+    background: rgba(245, 158, 11, 0.22);
+    border: 1px solid rgba(245, 158, 11, 0.45);
+    color: #fef3c7;
+    padding: 5px 11px;
+    border-radius: 8px;
+    cursor: pointer;
+    font-size: 12px;
+    font-weight: 600;
+  }
+
+  /* Card Sections */
+  .card-section { display: none; }
+  .card-section.active { display: block; animation: fadeIn .22s ease; }
+  @keyframes fadeIn { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: translateY(0); } }
+
+  .theme-dw { --accent: var(--dw); --accent-soft: var(--dw-soft); }
+  .theme-l860 { --accent: var(--l860); --accent-soft: var(--l860-soft); }
+  .theme-ec20 { --accent: var(--ec20); --accent-soft: var(--ec20-soft); }
+
+  .hero {
+    background: linear-gradient(135deg, var(--accent-soft), var(--card) 58%);
+    border: 1px solid var(--card-border);
+    border-top: 3px solid var(--accent);
+    border-radius: var(--radius);
+    padding: 20px;
+    margin-bottom: 14px;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 16px;
+  }
+  .hero-left { display: flex; align-items: center; gap: 18px; }
+  .bars { display: flex; align-items: flex-end; gap: 5px; height: 46px; }
+  .bar {
+    width: 9px; border-radius: 3px;
+    background: rgba(148, 163, 184, 0.22);
+    transition: background .25s;
+  }
+  .bar.b1 { height: 12px; } .bar.b2 { height: 20px; } .bar.b3 { height: 28px; } .bar.b4 { height: 37px; } .bar.b5 { height: 46px; }
+  .bar.on { background: var(--accent); }
+  .hero-title { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+  .hero-title h2 { font-size: 22px; font-weight: 800; }
+  .tag {
+    font-size: 11.5px; font-weight: 700;
+    padding: 3px 9px; border-radius: 999px;
+    background: var(--accent-soft); color: var(--accent);
+    border: 1px solid rgba(255,255,255,0.08);
+  }
+  .hero-sub { font-size: 13.5px; color: var(--muted); margin-top: 4px; }
+  .hero-right { text-align: right; }
+  .hero-pct { font-size: 32px; font-weight: 800; color: var(--accent); line-height: 1.05; }
+  .hero-qual { font-size: 13px; color: var(--muted); margin-top: 2px; }
+
+  /* Metrics Grid */
+  .metrics {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 12px;
+    margin-bottom: 14px;
+  }
+  .metric {
+    background: var(--card);
+    border: 1px solid var(--card-border);
+    border-radius: 14px;
+    padding: 14px;
+  }
+  .metric .mlabel { font-size: 12px; color: var(--muted); font-weight: 600; text-transform: uppercase; letter-spacing: 0.04em; }
+  .metric .mval { font-size: 24px; font-weight: 800; margin: 6px 0 4px; }
+  .metric .munit { font-size: 13px; font-weight: 500; color: var(--muted); margin-left: 3px; }
+  .meter { height: 6px; background: rgba(148,163,184,0.16); border-radius: 999px; overflow: hidden; margin-top: 6px; }
+  .meter > i { display: block; height: 100%; border-radius: 999px; transition: width .3s ease; background: var(--accent); }
+  .mstatus { font-size: 11.5px; color: var(--muted); margin-top: 6px; }
+
+  /* Content Panels */
+  .grid-2 { display: grid; grid-template-columns: 1.15fr 1fr; gap: 14px; margin-bottom: 14px; }
+  .panel {
+    background: var(--card);
+    border: 1px solid var(--card-border);
+    border-radius: var(--radius);
+    padding: 16px 18px;
+    margin-bottom: 14px;
+  }
+  .grid-2 .panel { margin-bottom: 0; }
+  .panel h3 {
+    font-size: 14px; font-weight: 700; color: var(--accent);
+    margin-bottom: 12px; display: flex; align-items: center; justify-content: space-between;
+  }
+  .kv-grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 8px 16px; }
+  .kv {
+    display: flex; justify-content: space-between; align-items: baseline; gap: 8px;
+    padding: 6px 0; border-bottom: 1px dashed rgba(148, 163, 184, 0.14);
+    font-size: 13px;
+  }
+  .kv span { color: var(--muted); }
+  .kv strong { font-weight: 600; text-align: right; word-break: break-all; }
+
+  /* Thermal zones (EC20F) */
+  .temps-row { display: grid; grid-template-columns: repeat(auto-fit, minmax(110px, 1fr)); gap: 10px; }
+  .temp-box {
+    background: rgba(255,255,255,0.03);
+    border: 1px solid var(--card-border);
+    border-radius: 12px;
+    padding: 12px;
+    text-align: center;
+  }
+  .temp-box .tlabel { font-size: 11.5px; color: var(--muted); font-weight: 600; }
+  .temp-box .tval { font-size: 24px; font-weight: 800; margin-top: 4px; }
+
+  /* CA Table */
+  table { width: 100%; border-collapse: collapse; font-size: 13px; }
+  th, td { padding: 8px 10px; text-align: left; border-bottom: 1px solid rgba(148,163,184,0.12); }
+  th { color: var(--muted); font-weight: 600; font-size: 11.5px; text-transform: uppercase; }
+  .empty-row { color: var(--muted); font-style: italic; text-align: center; padding: 14px; }
+
+  /* Chart */
+  .chart-wrap { width: 100%; height: 150px; }
+  .chart-legend { display: flex; gap: 14px; font-size: 12px; color: var(--muted); }
+  .legend-dot { display: inline-block; width: 9px; height: 9px; border-radius: 50%; margin-right: 5px; }
+
+  /* Empty state */
+  .empty-state {
+    display: none;
+    background: var(--card);
+    border: 1px dashed rgba(148,163,184,0.3);
+    border-radius: var(--radius);
+    padding: 40px 20px;
+    text-align: center;
+    margin-bottom: 16px;
+  }
+  .empty-state.show { display: block; }
+  .empty-state h2 { font-size: 18px; margin-bottom: 6px; }
+  .empty-state p { color: var(--muted); font-size: 13.5px; }
+
+  /* Debug drawer */
+  details.debug {
+    background: var(--card);
+    border: 1px solid var(--card-border);
+    border-radius: 14px;
+    padding: 12px 16px;
+    margin-top: 14px;
+  }
+  details.debug summary { cursor: pointer; font-size: 13px; color: var(--muted); font-weight: 600; }
+  details.debug pre {
+    margin-top: 10px;
+    padding: 12px;
+    background: #0a0f1d;
+    border-radius: 10px;
+    color: #93c5fd;
+    font-size: 11.5px;
+    overflow-x: auto;
+    max-height: 320px;
+  }
+
+  .good { color: var(--good) !important; }
+  .warn { color: var(--warn) !important; }
+  .bad { color: var(--bad) !important; }
+
+  /* EC20F Extended Telemetry & Control Panel */
+  .tag-row { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+  .mini-tag {
+    font-size: 11.5px; font-weight: 600;
+    padding: 3px 9px; border-radius: 999px;
+    background: rgba(148, 163, 184, 0.14);
+    color: var(--text);
+    border: 1px solid rgba(148, 163, 184, 0.18);
+  }
+  .mini-tag.ok { background: rgba(34, 197, 94, 0.16); color: #86efac; border-color: rgba(34, 197, 94, 0.3); }
+  .mini-tag.warn { background: rgba(245, 158, 11, 0.16); color: #fde68a; border-color: rgba(245, 158, 11, 0.35); }
+  .band-chips { display: flex; flex-wrap: wrap; gap: 5px; justify-content: flex-end; }
+  .band-chip {
+    font-size: 11px; font-weight: 700;
+    padding: 2px 7px; border-radius: 6px;
+    background: var(--ec20-soft); color: var(--ec20);
+    border: 1px solid rgba(52, 211, 153, 0.32);
+  }
+  .nb-match { background: rgba(52, 211, 153, 0.08); }
+  .ctrl-grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 14px; margin-bottom: 14px; }
+  .ctrl-box {
+    background: rgba(255, 255, 255, 0.025);
+    border: 1px solid var(--card-border);
+    border-radius: 12px;
+    padding: 14px;
+  }
+  .ctrl-box h4 { font-size: 13px; color: var(--text); margin-bottom: 10px; display: flex; justify-content: space-between; align-items: center; }
+  .band-grid { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 12px; }
+  .band-chk {
+    display: inline-flex; align-items: center; gap: 6px;
+    padding: 6px 10px; border-radius: 8px;
+    background: var(--bg-2);
+    border: 1px solid var(--card-border);
+    font-size: 12.5px; font-weight: 600; cursor: pointer;
+    user-select: none;
+  }
+  .band-chk input { accent-color: var(--ec20); width: 15px; height: 15px; cursor: pointer; }
+  .radio-row { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 12px; }
+  .radio-opt {
+    display: inline-flex; align-items: center; gap: 6px;
+    padding: 6px 10px; border-radius: 8px;
+    background: var(--bg-2);
+    border: 1px solid var(--card-border);
+    font-size: 12.5px; cursor: pointer;
+  }
+  .radio-opt input { accent-color: var(--ec20); cursor: pointer; }
+  .btn-row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+  .btn-accent { background: rgba(52, 211, 153, 0.18); border-color: rgba(52, 211, 153, 0.45); color: #a7f3d0; font-weight: 600; }
+  .btn-accent:hover { background: rgba(52, 211, 153, 0.28); }
+  .btn-warn { background: rgba(245, 158, 11, 0.16); border-color: rgba(245, 158, 11, 0.4); color: #fde68a; font-weight: 600; }
+  .btn-warn:hover { background: rgba(245, 158, 11, 0.26); }
+  .btn-danger { background: rgba(239, 68, 68, 0.16); border-color: rgba(239, 68, 68, 0.4); color: #fca5a5; font-weight: 600; }
+  .btn-danger:hover { background: rgba(239, 68, 68, 0.26); }
+  .btn-sm { padding: 4px 9px; font-size: 11.5px; border-radius: 7px; }
+  .at-input-row { display: flex; gap: 8px; margin-bottom: 8px; }
+  .at-input {
+    flex: 1;
+    background: #0a0f1d;
+    border: 1px solid var(--card-border);
+    border-radius: 9px;
+    padding: 8px 11px;
+    color: var(--text);
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: 13px;
+  }
+  .at-out {
+    margin-top: 8px;
+    background: #0a0f1d;
+    border: 1px solid rgba(148, 163, 184, 0.16);
+    border-radius: 9px;
+    padding: 10px 12px;
+    color: #a7f3d0;
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: 12px;
+    white-space: pre-wrap;
+    min-height: 54px;
+    max-height: 220px;
+    overflow: auto;
+  }
+  .action-msg {
+    display: none;
+    margin-top: 10px;
+    padding: 9px 12px;
+    border-radius: 9px;
+    font-size: 12.5px;
+    font-weight: 600;
+  }
+  .action-msg.show { display: block; }
+  .action-msg.ok { background: rgba(34, 197, 94, 0.15); border: 1px solid rgba(34, 197, 94, 0.35); color: #86efac; }
+  .action-msg.err { background: rgba(239, 68, 68, 0.15); border: 1px solid rgba(239, 68, 68, 0.35); color: #fca5a5; }
+  .action-msg.pending { background: rgba(56, 189, 248, 0.15); border: 1px solid rgba(56, 189, 248, 0.35); color: #7dd3fc; }
+
+  /* Primary Nav Tabs */
+  .nav-tabs {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin-bottom: 16px;
+    padding: 5px;
+    background: var(--bg-2);
+    border: 1px solid var(--card-border);
+    border-radius: 13px;
+  }
+  .nav-tab {
+    flex: 1;
+    min-width: 110px;
+    background: transparent;
+    color: var(--muted);
+    border: 1px solid transparent;
+    border-radius: 9px;
+    padding: 9px 12px;
+    font-size: 13.5px;
+    font-weight: 700;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 7px;
+    position: relative;
+    transition: background .15s, color .15s, border-color .15s;
+    -webkit-tap-highlight-color: transparent;
+  }
+  .nav-tab svg { width: 17px; height: 17px; flex-shrink: 0; stroke: currentColor; fill: none; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+  .nav-short { display: none; }
+  .nav-tab:hover { color: var(--text); background: rgba(255,255,255,0.04); }
+  .nav-tab.active {
+    background: var(--card);
+    color: var(--text);
+    border-color: rgba(52, 211, 153, 0.42);
+    box-shadow: 0 2px 10px rgba(0,0,0,0.22);
+  }
+  .nav-tab.active svg { stroke: var(--ec20); }
+  .tab-badge {
+    font-size: 11px;
+    font-weight: 700;
+    padding: 1px 7px;
+    border-radius: 999px;
+    background: var(--ec20-soft);
+    color: var(--ec20);
+  }
+  .main-view { display: none; }
+  .main-view.active { display: block; animation: fadeIn .2s ease; }
+  .sms-grid { grid-template-columns: 1fr 1.35fr; }
+  .m-short { display: none; }
+  .manual-mac-row .at-input, .manual-mac-row .sms-input { max-width: 230px; }
+
+  /* SMS */
+  .sms-field { display: flex; flex-direction: column; gap: 6px; margin-bottom: 11px; }
+  .sms-field label { font-size: 12.5px; color: var(--muted); font-weight: 600; }
+  .sms-input, .sms-textarea {
+    width: 100%;
+    background: #0a0f1d;
+    border: 1px solid var(--card-border);
+    border-radius: 10px;
+    padding: 9px 12px;
+    color: var(--text);
+    font-size: 13.5px;
+    font-family: inherit;
+  }
+  .sms-textarea { min-height: 92px; resize: vertical; }
+  .sms-meta { font-size: 12px; color: var(--muted); }
+  .sms-list { display: flex; flex-direction: column; gap: 10px; }
+  .sms-card {
+    background: rgba(255,255,255,0.025);
+    border: 1px solid var(--card-border);
+    border-radius: 12px;
+    padding: 13px 15px;
+  }
+  .sms-head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    margin-bottom: 7px;
+  }
+  .sms-sender { font-size: 14px; font-weight: 700; color: var(--ec20); }
+  .sms-time { font-size: 12px; color: var(--muted); }
+  .sms-body {
+    font-size: 13.5px;
+    color: var(--text);
+    white-space: pre-wrap;
+    word-break: break-word;
+    line-height: 1.5;
+  }
+
+  /* Wi-Fi */
+  .wifi-grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 14px; }
+  .field { display: flex; flex-direction: column; gap: 5px; margin-bottom: 11px; }
+  .field label { font-size: 12px; color: var(--muted); font-weight: 600; }
+  .field-row { display: grid; grid-template-columns: repeat(2, 1fr); gap: 10px; }
+  .field input[type="text"], .field input[type="password"], .field input[type="number"], .field select {
+    width: 100%;
+    background: #0a0f1d;
+    border: 1px solid var(--card-border);
+    border-radius: 9px;
+    padding: 8px 10px;
+    color: var(--text);
+    font-size: 13px;
+  }
+  .field input:disabled { opacity: 0.45; cursor: not-allowed; }
+  .pw-wrap { display: flex; gap: 6px; }
+  .pw-wrap input { flex: 1; }
+  .switch-lbl {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    font-size: 13px;
+    font-weight: 600;
+    cursor: pointer;
+    user-select: none;
+  }
+  .switch-lbl input { accent-color: var(--ec20); width: 16px; height: 16px; cursor: pointer; }
+
+  @media (max-width: 900px) {
+    .grid-2, .sms-grid { grid-template-columns: 1fr; }
+    .ctrl-grid { grid-template-columns: 1fr; }
+    .wifi-grid { grid-template-columns: 1fr; }
+  }
+
+  /* ===== Mobile Phone Layout (<= 680px) ===== */
+  @media (max-width: 680px) {
+    body {
+      padding: 12px 11px calc(82px + env(safe-area-inset-bottom, 0px));
+    }
+    .topbar {
+      gap: 9px;
+      margin-bottom: 12px;
+    }
+    .brand { gap: 9px; }
+    .brand-icon { width: 34px; height: 34px; border-radius: 10px; font-size: 14px; }
+    .brand h1 { font-size: 16.5px; }
+    .brand p { display: none; }
+    .controls {
+      width: 100%;
+      justify-content: space-between;
+      gap: 6px;
+      background: rgba(21, 30, 54, 0.65);
+      border: 1px solid var(--card-border);
+      border-radius: 11px;
+      padding: 6px 8px;
+    }
+    .controls .stamp {
+      font-size: 11px;
+      flex: 1 1 100%;
+      padding: 0 2px 2px;
+      border-bottom: 1px solid rgba(148, 163, 184, 0.1);
+    }
+    .controls .btn, .controls .sel {
+      flex: 1;
+      text-align: center;
+      padding: 7px 6px;
+      font-size: 12px;
+      border-radius: 8px;
+    }
+
+    /* Fixed Native-Style Bottom Tab Bar */
+    .nav-tabs {
+      position: fixed;
+      left: 0; right: 0; bottom: 0;
+      z-index: 950;
+      margin: 0;
+      display: grid;
+      grid-template-columns: repeat(5, 1fr);
+      gap: 2px;
+      padding: 6px 6px calc(6px + env(safe-area-inset-bottom, 0px));
+      background: rgba(13, 19, 36, 0.92);
+      backdrop-filter: blur(16px);
+      -webkit-backdrop-filter: blur(16px);
+      border: none;
+      border-top: 1px solid rgba(148, 163, 184, 0.18);
+      border-radius: 0;
+      box-shadow: 0 -8px 26px rgba(0, 0, 0, 0.45);
+    }
+    .nav-tab {
+      min-width: 0;
+      flex-direction: column;
+      gap: 3px;
+      padding: 6px 2px;
+      font-size: 10.5px;
+      font-weight: 600;
+      border-radius: 10px;
+    }
+    .nav-tab svg { width: 19px; height: 19px; }
+    .nav-full { display: none; }
+    .nav-short { display: inline; }
+    .nav-tab .tab-badge {
+      position: absolute;
+      top: 2px;
+      right: 6px;
+      font-size: 9.5px;
+      padding: 0 5px;
+      line-height: 1.45;
+    }
+
+    /* Compact 3-Card Strip in 1 Row */
+    .switcher {
+      grid-template-columns: repeat(3, 1fr);
+      gap: 7px;
+      margin-bottom: 11px;
+    }
+    .card-pill {
+      padding: 9px 10px;
+      border-radius: 10px;
+      justify-content: center;
+      gap: 6px;
+    }
+    .card-pill .name { font-size: 12.5px; }
+    .pill-badge { padding: 0; background: transparent !important; }
+    .pill-badge span { display: none; }
+    .pill-badge .dot { width: 8px; height: 8px; }
+
+    /* Compact Single-Row Hero */
+    .hero {
+      padding: 14px;
+      border-radius: 14px;
+      margin-bottom: 10px;
+      flex-wrap: nowrap;
+      gap: 10px;
+    }
+    .hero-left { gap: 12px; min-width: 0; flex: 1; }
+    .bars { height: 38px; gap: 4px; flex-shrink: 0; }
+    .bar { width: 7px; }
+    .bar.b1 { height: 10px; } .bar.b2 { height: 16px; } .bar.b3 { height: 23px; } .bar.b4 { height: 30px; } .bar.b5 { height: 38px; }
+    .hero-title h2 { font-size: 17.5px; }
+    .tag { font-size: 10.5px; padding: 2px 7px; }
+    .hero-sub { font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 210px; }
+    .hero-right { text-align: right; flex-shrink: 0; }
+    .hero-pct { font-size: 25px; }
+    .hero-qual { font-size: 11.5px; }
+
+    /* 3 Compact Signal Meters Side-by-Side */
+    .metrics {
+      grid-template-columns: repeat(3, 1fr);
+      gap: 8px;
+      margin-bottom: 11px;
+    }
+    .metric { padding: 10px 9px; border-radius: 12px; }
+    .metric .mlabel { font-size: 11px; }
+    .m-full { display: none; }
+    .m-short { display: inline; }
+    .metric .mval { font-size: 18px; margin: 4px 0 3px; }
+    .metric .munit { font-size: 11px; margin-left: 2px; }
+    .meter { height: 5px; margin-top: 5px; }
+    .mstatus { font-size: 10.5px; margin-top: 4px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+    /* Panels & Key-Value Rows */
+    .panel { padding: 13px 14px; border-radius: 14px; margin-bottom: 11px; }
+    .panel h3 { font-size: 13.5px; flex-wrap: wrap; gap: 6px; }
+    .kv-grid { grid-template-columns: 1fr; gap: 2px; }
+    .kv { padding: 7px 0; font-size: 12.5px; }
+    .field-row { grid-template-columns: 1fr; gap: 8px; }
+    .ctrl-box { padding: 12px; }
+    .band-chk { padding: 7px 11px; font-size: 13px; }
+    .radio-opt { padding: 7px 11px; font-size: 13px; }
+
+    /* Prevent iOS Safari Auto-Zoom on Inputs */
+    .sms-input, .sms-textarea, .at-input, .login-input,
+    .field input[type="text"], .field input[type="password"], .field input[type="number"], .field select {
+      font-size: 16px;
+    }
+
+    /* Responsive Card Layout for Clients Table */
+    .resp-table thead { display: none; }
+    .resp-table, .resp-table tbody, .resp-table tr, .resp-table td { display: block; width: 100%; }
+    .resp-table tr {
+      background: rgba(255, 255, 255, 0.03);
+      border: 1px solid var(--card-border);
+      border-radius: 12px;
+      padding: 10px 12px;
+      margin-bottom: 10px;
+    }
+    .resp-table td {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 10px;
+      padding: 6px 0;
+      border-bottom: 1px dashed rgba(148, 163, 184, 0.12);
+      text-align: right;
+      font-size: 12.5px;
+    }
+    .resp-table td:last-child { border-bottom: none; padding-top: 8px; }
+    .resp-table td::before {
+      content: attr(data-label);
+      color: var(--muted);
+      font-weight: 600;
+      font-size: 12px;
+      text-align: left;
+      flex-shrink: 0;
+    }
+    .resp-table td.empty-row {
+      display: block;
+      text-align: center;
+      padding: 16px 8px;
+    }
+    .resp-table td.empty-row::before { display: none; }
+    .resp-table .cl-act-btn { padding: 7px 14px; font-size: 12.5px; }
+
+    .manual-mac-row { flex-direction: column; align-items: stretch; }
+    .manual-mac-row .at-input, .manual-mac-row .sms-input, .manual-mac-row .btn {
+      max-width: none !important;
+      width: 100%;
+    }
+
+    /* Mobile Login Screen */
+    .login-screen {
+      align-items: center;
+      overflow-y: auto;
+      padding: 16px 14px;
+    }
+    .tech-rings { width: 320px; height: 320px; }
+    .login-card { padding: 22px 18px 18px; border-radius: 18px; }
+    .login-logo { width: 48px; height: 48px; font-size: 18px; border-radius: 14px; }
+    .login-head { margin-bottom: 16px; }
+    .login-head h2 { font-size: 19px; }
+  }
+
+  @media (max-width: 370px) {
+    .hero-sub { max-width: 160px; }
+    .metric .mval { font-size: 16px; }
+    .card-pill .name { font-size: 11.5px; }
+  }
+
+  /* ===== Cyber-Tech Login Screen ===== */
+  #appWrap { display: none; }
+  #appWrap.unlocked { display: block; animation: fadeIn .3s ease; }
+
+  .login-screen {
+    position: fixed;
+    inset: 0;
+    z-index: 9999;
+    overflow: hidden;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 20px;
+    background: radial-gradient(ellipse at 50% 25%, #0d264c 0%, #050c1a 56%, #02050c 100%);
+    transition: opacity .35s ease, visibility .35s ease;
+  }
+  .login-screen.hidden {
+    opacity: 0;
+    visibility: hidden;
+    pointer-events: none;
+  }
+  #techCanvas {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    pointer-events: none;
+  }
+  .cyber-grid-wrap {
+    position: absolute;
+    left: -25%;
+    right: -25%;
+    bottom: -18%;
+    height: 56%;
+    overflow: hidden;
+    pointer-events: none;
+    mask-image: linear-gradient(to top, rgba(0,0,0,0.85) 15%, transparent 95%);
+    -webkit-mask-image: linear-gradient(to top, rgba(0,0,0,0.85) 15%, transparent 95%);
+  }
+  .cyber-grid {
+    width: 100%;
+    height: 200%;
+    background-image:
+      linear-gradient(rgba(56, 189, 248, 0.22) 1px, transparent 1px),
+      linear-gradient(90deg, rgba(52, 211, 153, 0.2) 1px, transparent 1px);
+    background-size: 48px 48px;
+    transform: perspective(340px) rotateX(64deg);
+    transform-origin: center top;
+    animation: gridMove 6s linear infinite;
+  }
+  @keyframes gridMove {
+    from { background-position: 0 0, 0 0; }
+    to { background-position: 0 48px, 0 0; }
+  }
+  .tech-rings {
+    position: absolute;
+    width: 540px;
+    height: 540px;
+    border-radius: 50%;
+    border: 1px dashed rgba(56, 189, 248, 0.18);
+    pointer-events: none;
+    animation: spinSlow 38s linear infinite;
+  }
+  .tech-rings::before {
+    content: "";
+    position: absolute;
+    inset: 42px;
+    border-radius: 50%;
+    border: 1px dashed rgba(52, 211, 153, 0.16);
+    animation: spinSlow 24s linear infinite reverse;
+  }
+  @keyframes spinSlow { to { transform: rotate(360deg); } }
+
+  .login-card {
+    position: relative;
+    z-index: 2;
+    width: 100%;
+    max-width: 410px;
+    background: rgba(11, 20, 40, 0.76);
+    backdrop-filter: blur(18px);
+    -webkit-backdrop-filter: blur(18px);
+    border: 1px solid rgba(56, 189, 248, 0.28);
+    border-radius: 20px;
+    padding: 30px 28px 24px;
+    box-shadow:
+      0 24px 60px rgba(0, 0, 0, 0.65),
+      0 0 40px rgba(14, 165, 233, 0.14),
+      inset 0 1px 0 rgba(255, 255, 255, 0.08);
+    overflow: hidden;
+  }
+  .login-card::before {
+    content: "";
+    position: absolute;
+    top: 0; left: -100%;
+    width: 100%; height: 2px;
+    background: linear-gradient(90deg, transparent, #38bdf8, #34d399, transparent);
+    animation: scanBar 3.6s ease-in-out infinite;
+  }
+  @keyframes scanBar {
+    0% { left: -100%; }
+    60%, 100% { left: 100%; }
+  }
+  .hud-corner {
+    position: absolute;
+    width: 14px; height: 14px;
+    border-color: #38bdf8;
+    border-style: solid;
+    opacity: 0.75;
+    pointer-events: none;
+  }
+  .hud-tl { top: 8px; left: 8px; border-width: 2px 0 0 2px; border-top-left-radius: 6px; }
+  .hud-tr { top: 8px; right: 8px; border-width: 2px 2px 0 0; border-top-right-radius: 6px; }
+  .hud-bl { bottom: 8px; left: 8px; border-width: 0 0 2px 2px; border-bottom-left-radius: 6px; }
+  .hud-br { bottom: 8px; right: 8px; border-width: 0 2px 2px 0; border-bottom-right-radius: 6px; }
+
+  .login-head { text-align: center; margin-bottom: 22px; }
+  .login-logo {
+    width: 56px; height: 56px;
+    margin: 0 auto 12px;
+    border-radius: 16px;
+    background: linear-gradient(135deg, #0ea5e9, #10b981);
+    display: grid; place-items: center;
+    font-size: 20px; font-weight: 900; color: #fff;
+    letter-spacing: 0.04em;
+    box-shadow: 0 0 26px rgba(14, 165, 233, 0.45);
+    position: relative;
+  }
+  .login-head h2 {
+    font-size: 22px;
+    font-weight: 800;
+    letter-spacing: 0.04em;
+    background: linear-gradient(90deg, #e0f2fe, #7dd3fc, #6ee7b7);
+    -webkit-background-clip: text;
+    -webkit-text-fill-color: transparent;
+  }
+  .login-head p {
+    font-size: 11.5px;
+    color: #7dd3fc;
+    letter-spacing: 0.14em;
+    text-transform: uppercase;
+    margin-top: 4px;
+    opacity: 0.85;
+  }
+  .login-field { margin-bottom: 14px; }
+  .login-field label {
+    display: block;
+    font-size: 11.5px;
+    font-weight: 700;
+    color: #93c5fd;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    margin-bottom: 6px;
+  }
+  .login-input-wrap { display: flex; gap: 6px; }
+  .login-input {
+    width: 100%;
+    background: rgba(5, 11, 24, 0.82);
+    border: 1px solid rgba(56, 189, 248, 0.25);
+    border-radius: 11px;
+    padding: 11px 13px;
+    color: var(--text);
+    font-size: 14px;
+    outline: none;
+    transition: border-color .2s, box-shadow .2s;
+  }
+  .login-input:focus {
+    border-color: #38bdf8;
+    box-shadow: 0 0 0 3px rgba(56, 189, 248, 0.18);
+  }
+  .login-hint {
+    display: none;
+    font-size: 12px;
+    color: #a7f3d0;
+    background: rgba(16, 185, 129, 0.14);
+    border: 1px solid rgba(16, 185, 129, 0.32);
+    border-radius: 9px;
+    padding: 8px 11px;
+    margin-bottom: 13px;
+  }
+  .login-hint.show { display: block; }
+  .login-submit {
+    width: 100%;
+    border: none;
+    border-radius: 11px;
+    padding: 12px 16px;
+    margin-top: 6px;
+    font-size: 14px;
+    font-weight: 800;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    color: #031525;
+    background: linear-gradient(90deg, #38bdf8, #34d399);
+    cursor: pointer;
+    box-shadow: 0 8px 24px rgba(56, 189, 248, 0.32);
+    transition: transform .12s, box-shadow .2s, opacity .2s;
+  }
+  .login-submit:hover {
+    transform: translateY(-1px);
+    box-shadow: 0 12px 28px rgba(52, 211, 153, 0.42);
+  }
+  .login-submit:disabled { opacity: 0.6; cursor: wait; }
+  .login-foot {
+    margin-top: 18px;
+    padding-top: 12px;
+    border-top: 1px solid rgba(148, 163, 184, 0.14);
+    display: flex;
+    justify-content: space-between;
+    font-size: 11px;
+    color: var(--muted);
+    letter-spacing: 0.06em;
+  }
+</style>
+</head>
+<body>
+
+<div id="loginScreen" class="login-screen">
+  <canvas id="techCanvas"></canvas>
+  <div class="cyber-grid-wrap"><div class="cyber-grid"></div></div>
+  <div class="tech-rings"></div>
+
+  <form id="loginForm" class="login-card" autocomplete="on">
+    <i class="hud-corner hud-tl"></i><i class="hud-corner hud-tr"></i>
+    <i class="hud-corner hud-bl"></i><i class="hud-corner hud-br"></i>
+
+    <div class="login-head">
+      <div class="login-logo">4G</div>
+      <h2>WG3526 BY NTC</h2>
+      <p>WWAN Gateway Control System</p>
+    </div>
+
+    <div id="loginNoPwHint" class="login-hint">Tài khoản <strong>root</strong> hiện chưa đặt mật khẩu — nhấn <strong>Đăng nhập</strong> để vào.</div>
+
+    <div class="login-field">
+      <label for="loginUser">Tài khoản</label>
+      <input type="text" id="loginUser" class="login-input" value="root" autocomplete="username" required>
+    </div>
+
+    <div class="login-field">
+      <label for="loginPass">Mật khẩu hệ thống</label>
+      <div class="login-input-wrap">
+        <input type="password" id="loginPass" class="login-input" placeholder="Nhập mật khẩu root..." autocomplete="current-password">
+        <button type="button" class="btn" id="loginEyeBtn" style="white-space:nowrap">Hiện</button>
+      </div>
+    </div>
+
+    <div style="margin-bottom:12px">
+      <label class="switch-lbl" style="font-size:12.5px;color:var(--muted)">
+        <input type="checkbox" id="loginRemember" checked>
+        <span>Ghi nhớ đăng nhập (7 ngày)</span>
+      </label>
+    </div>
+
+    <button type="submit" class="login-submit" id="loginBtn">Đăng nhập hệ thống</button>
+    <div id="loginErr" class="action-msg err"></div>
+
+    <div class="login-foot">
+      <span>SECURE ACCESS</span>
+      <span>OPENWRT · XWRT</span>
+    </div>
+  </form>
+</div>
+
+<div class="wrap" id="appWrap">
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-icon">4G</div>
+      <div>
+        <h1>WG3526 BY NTC</h1>
+        <p>Tự động nhận diện DW5829e · L860-GL · EC20F</p>
+      </div>
+    </div>
+    <div class="controls">
+      <span class="stamp" id="lastUpdate">Đang tải...</span>
+      <select class="sel" id="intervalSel" title="Chu kỳ cập nhật">
+        <option value="2000">2 giây</option>
+        <option value="3000" selected>3 giây</option>
+        <option value="5000">5 giây</option>
+        <option value="0">Tạm dừng</option>
+      </select>
+      <button class="btn" id="refreshBtn" type="button">Làm mới</button>
+      <a class="btn" href="/cgi-bin/luci/">LuCI ↗</a>
+      <button class="btn btn-danger" id="logoutBtn" type="button">Đăng xuất</button>
+    </div>
+  </header>
+
+  <nav class="nav-tabs" aria-label="Điều hướng chính">
+    <button type="button" class="nav-tab active" id="tab-wwan" data-view="wwan">
+      <svg viewBox="0 0 24 24"><path d="M3 20h.01M7 20v-4M12 20v-8M17 20V8M22 20V4"/></svg>
+      <span class="nav-full">Sóng WWAN</span><span class="nav-short">Sóng</span>
+    </button>
+    <button type="button" class="nav-tab" id="tab-sms" data-view="sms">
+      <svg viewBox="0 0 24 24"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
+      <span class="nav-full">Tin nhắn SMS</span><span class="nav-short">SMS</span>
+      <span class="tab-badge" id="smsCountBadge">—</span>
+    </button>
+    <button type="button" class="nav-tab" id="tab-wifi" data-view="wifi">
+      <svg viewBox="0 0 24 24"><path d="M5 12.55a11 11 0 0 1 14.08 0M1.42 9a16 16 0 0 1 21.16 0M8.53 16.11a6 6 0 0 1 6.95 0M12 20h.01"/></svg>
+      <span class="nav-full">Cài đặt Wi-Fi</span><span class="nav-short">Wi-Fi</span>
+    </button>
+    <button type="button" class="nav-tab" id="tab-ttl" data-view="ttl">
+      <svg viewBox="0 0 24 24"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
+      <span class="nav-full">TTL &amp; Ping</span><span class="nav-short">TTL/Ping</span>
+      <span class="tab-badge" id="ttlBadge">—</span>
+    </button>
+    <button type="button" class="nav-tab" id="tab-clients" data-view="clients">
+      <svg viewBox="0 0 24 24"><rect x="2" y="3" width="20" height="14" rx="2"/><path d="M8 21h8M12 17v4"/></svg>
+      <span class="nav-full">Thiết bị</span><span class="nav-short">Thiết bị</span>
+      <span class="tab-badge" id="clientsBadge">—</span>
+    </button>
+  </nav>
+
+  <div id="view-wwan" class="main-view active">
+  <section class="switcher" aria-label="Chọn loại card WWAN">
+    <div class="card-pill" data-card="dw5829" id="pill-dw5829">
+      <div class="name">DW5829e</div>
+      <span class="pill-badge" id="badge-dw5829"><i class="dot"></i><span>Chưa gắn</span></span>
+    </div>
+    <div class="card-pill" data-card="l860" id="pill-l860">
+      <div class="name">L860-GL</div>
+      <span class="pill-badge" id="badge-l860"><i class="dot"></i><span>Chưa gắn</span></span>
+    </div>
+    <div class="card-pill" data-card="ec20f" id="pill-ec20f">
+      <div class="name">EC20F</div>
+      <span class="pill-badge" id="badge-ec20f"><i class="dot"></i><span>Chưa gắn</span></span>
+    </div>
+  </section>
+
+  <div class="banner" id="previewBanner">
+    <span>Đang xem trước card chưa gắn.</span>
+    <button type="button" id="backAutoBtn">Quay lại tự động</button>
+  </div>
+
+  <div class="empty-state" id="emptyState">
+    <h2>Chưa phát hiện card WWAN</h2>
+    <p>Hỗ trợ tự động: DW5829e · L860-GL · EC20F</p>
+  </div>
+
+  <!-- 1. DW5829e Section -->
+  <main id="section-dw5829" class="card-section theme-dw">
+    <div id="dw5829-telemetry"></div>
+    <div id="dw5829-controls"></div>
+  </main>
+
+  <!-- 2. L860-GL Section -->
+  <main id="section-l860" class="card-section theme-l860">
+    <div id="l860-telemetry"></div>
+    <div id="l860-controls"></div>
+  </main>
+
+  <!-- 3. EC20F Section -->
+  <main id="section-ec20f" class="card-section theme-ec20">
+    <div id="ec20-telemetry"></div>
+    <div id="ec20-controls"></div>
+  </main>
+  </div>
+
+  <!-- SMS View -->
+  <div id="view-sms" class="main-view">
+    <div class="grid-2 sms-grid">
+      <div class="panel">
+        <h3><span>Gửi tin nhắn mới</span><span class="sms-meta" id="smsCharInfo">0 / 160 · GSM-7</span></h3>
+        <div class="sms-field">
+          <label for="smsTo">Số điện thoại nhận</label>
+          <input type="text" id="smsTo" class="sms-input" placeholder="Ví dụ: 0912345678 hoặc +84912345678">
+        </div>
+        <div class="sms-field">
+          <label for="smsText">Nội dung tin nhắn (hỗ trợ tiếng Việt có dấu)</label>
+          <textarea id="smsText" class="sms-textarea" placeholder="Nhập nội dung tin nhắn..."></textarea>
+        </div>
+        <div class="btn-row">
+          <button type="button" class="btn btn-accent" id="smsSendBtn">Gửi SMS</button>
+          <button type="button" class="btn" id="smsClearBtn">Xóa ô nhập</button>
+        </div>
+        <div id="smsActionMsg" class="action-msg"></div>
+      </div>
+
+      <div class="panel">
+        <h3>
+          <span>Hộp thư đến <span class="sms-meta" id="smsStorageInfo"></span></span>
+          <span class="btn-row">
+            <button type="button" class="btn btn-sm" id="smsReloadBtn">Tải lại</button>
+            <button type="button" class="btn btn-sm btn-danger" id="smsDelAllBtn">Xóa tất cả</button>
+          </span>
+        </h3>
+        <div id="smsList" class="sms-list">
+          <div class="empty-row">Nhấn "Tải lại" hoặc mở tab SMS để đọc tin nhắn từ modem.</div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Wi-Fi View -->
+  <div id="view-wifi" class="main-view">
+    <div class="panel">
+      <h3>
+        <span>Quản lý Wi-Fi (2.4 GHz &amp; 5 GHz)</span>
+        <button type="button" class="btn btn-sm" id="wifiReloadBtn">Tải lại cấu hình Wi-Fi</button>
+      </h3>
+      <div id="wifiActionMsg" class="action-msg"></div>
+      <div id="wifiGrid" class="wifi-grid" style="margin-top:12px">
+        <div class="empty-row" style="grid-column:1 / -1">Đang chờ tải cấu hình Wi-Fi...</div>
+      </div>
+    </div>
+  </div>
+
+  <!-- TTL View -->
+  <div id="view-ttl" class="main-view">
+    <div class="panel">
+      <h3>
+        <span>Chỉnh TTL cho toàn modem (fw4 / nftables)</span>
+        <button type="button" class="btn btn-sm" id="ttlReloadBtn">Tải lại</button>
+      </h3>
+      <div id="ttlActionMsg" class="action-msg"></div>
+      <div class="ctrl-grid" style="margin-top:12px;margin-bottom:0">
+        <div class="ctrl-box">
+          <h4>Cấu hình TTL / Hop Limit</h4>
+          <div style="margin-bottom:12px">
+            <label class="switch-lbl"><input type="checkbox" id="ttlEnabled"><span>Bật chỉnh TTL</span></label>
+          </div>
+          <div class="field">
+            <label for="ttlVal">Giá trị TTL (1–255)</label>
+            <input type="number" id="ttlVal" min="1" max="255" value="64">
+          </div>
+          <div class="btn-row" style="margin-bottom:12px">
+            <button type="button" class="btn btn-sm ttl-preset" data-ttl="64">64 (Mặc định di động)</button>
+            <button type="button" class="btn btn-sm ttl-preset" data-ttl="65">65 (Qua 1 router)</button>
+            <button type="button" class="btn btn-sm ttl-preset" data-ttl="128">128 (Windows)</button>
+          </div>
+          <div class="field">
+            <label>Phạm vi áp dụng</label>
+            <div class="radio-row" style="margin-bottom:4px;flex-direction:column;align-items:flex-start">
+              <label class="radio-opt"><input type="radio" name="ttl_scope" value="wan_modem"> Toàn bộ cổng WAN / Modem (mọi card 4G + WAN)</label>
+              <label class="radio-opt"><input type="radio" name="ttl_scope" value="all" checked> Tất cả giao diện (kể cả LAN)</label>
+            </div>
+          </div>
+          <div class="field-row" style="margin-bottom:12px">
+            <label class="switch-lbl"><input type="checkbox" id="ttlIpv6" checked><span>Áp dụng cả IPv6 Hop Limit</span></label>
+            <label class="switch-lbl"><input type="checkbox" id="ttlPre"><span>Áp dụng cả chiều vào (Prerouting)</span></label>
+          </div>
+          <div class="btn-row">
+            <button type="button" class="btn btn-accent" id="ttlSaveBtn">Lưu &amp; Áp dụng TTL</button>
+            <button type="button" class="btn btn-danger" id="ttlDisableBtn">Tắt &amp; Khôi phục mặc định</button>
+          </div>
+        </div>
+
+        <div class="ctrl-box">
+          <h4>Rule nftables đang chạy trên router</h4>
+          <p class="sms-meta" style="margin-bottom:8px">Cấu hình được lưu vào <code>/etc/nftables.d/90-wwan-ttl.nft</code> và tự động nạp lại khi router khởi động.</p>
+          <pre id="ttlRules" class="at-out" style="min-height:140px">Đang tắt (chưa có rule chỉnh TTL).</pre>
+        </div>
+      </div>
+    </div>
+
+    <div class="panel">
+      <h3>
+        <span>Ping Watchdog — Tự động reboot modem khi mất mạng</span>
+        <span class="btn-row">
+          <span class="mini-tag" id="wdStatusPill">Đang tắt</span>
+          <button type="button" class="btn btn-sm" id="wdReloadBtn">Tải lại</button>
+        </span>
+      </h3>
+      <div id="wdActionMsg" class="action-msg" style="margin-bottom:12px"></div>
+      <div class="ctrl-grid" style="margin-bottom:0">
+        <div class="ctrl-box">
+          <h4>Cấu hình kiểm tra mạng</h4>
+          <div style="margin-bottom:12px">
+            <label class="switch-lbl"><input type="checkbox" id="wdEnabled" checked><span>Bật tự động reboot khi mất mạng</span></label>
+          </div>
+          <div class="field-row">
+            <div class="field"><label for="wdHost1">Host 1 (Chính)</label><input type="text" id="wdHost1" value="8.8.8.8" placeholder="8.8.8.8"></div>
+            <div class="field"><label for="wdHost2">Host 2 (Dự phòng)</label><input type="text" id="wdHost2" value="1.1.1.1" placeholder="1.1.1.1"></div>
+          </div>
+          <div class="field-row">
+            <div class="field"><label for="wdInterval">Chu kỳ kiểm tra (giây)</label><input type="number" id="wdInterval" min="15" max="3600" value="60"></div>
+            <div class="field"><label for="wdFails">Số lần lỗi liên tiếp</label><input type="number" id="wdFails" min="1" max="20" value="2"></div>
+          </div>
+          <div class="field-row">
+            <div class="field"><label for="wdCooldown">Chờ sau reboot (giây)</label><input type="number" id="wdCooldown" min="30" max="1800" value="180"></div>
+            <div class="field">
+              <label for="wdMode">Hành động khi mất mạng</label>
+              <select id="wdMode">
+                <option value="smart_escalate" selected>Lấy lại sóng 2 lần → lỗi thì reboot modem (Khuyên dùng)</option>
+                <option value="router_reboot">Khởi động lại toàn bộ modem/router (~60s)</option>
+                <option value="modem_reboot">Khởi động lại card 4G (~25s)</option>
+                <option value="modem_reset">Chỉ reset sóng modem (5–10s)</option>
+              </select>
+            </div>
+          </div>
+          <div class="btn-row">
+            <button type="button" class="btn btn-accent" id="wdSaveBtn">Lưu &amp; Áp dụng</button>
+            <button type="button" class="btn" id="wdTestBtn">Test Ping ngay</button>
+          </div>
+        </div>
+
+        <div class="ctrl-box">
+          <h4><span>Trạng thái &amp; Nhật ký</span><button type="button" class="btn btn-sm" id="wdClearLogBtn">Xóa nhật ký</button></h4>
+          <div id="wdStateLine" class="sms-meta" style="margin-bottom:8px">Chưa có dữ liệu.</div>
+          <pre id="wdLog" class="at-out" style="min-height:150px">Chưa có nhật ký Ping Watchdog.</pre>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Clients View -->
+  <div id="view-clients" class="main-view">
+    <div class="panel">
+      <h3>
+        <span>Thiết bị kết nối (LAN &amp; Wi-Fi) &amp; Chặn Internet</span>
+        <span class="btn-row">
+          <button type="button" class="btn btn-sm" id="clientsReloadBtn">Tải lại</button>
+          <button type="button" class="btn btn-sm btn-warn" id="clientsUnblockAllBtn">Bỏ chặn tất cả</button>
+        </span>
+      </h3>
+
+      <div class="tag-row" id="clientsSummary" style="margin-bottom:12px">
+        <span class="mini-tag">Tổng: —</span>
+      </div>
+
+      <div class="btn-row" style="margin-bottom:12px">
+        <button type="button" class="btn btn-sm btn-accent cl-filter" data-filter="all">Tất cả</button>
+        <button type="button" class="btn btn-sm cl-filter" data-filter="lan">LAN (Dây)</button>
+        <button type="button" class="btn btn-sm cl-filter" data-filter="wifi">Wi-Fi (2.4G / 5G)</button>
+        <button type="button" class="btn btn-sm cl-filter" data-filter="blocked">Đang chặn</button>
+      </div>
+
+      <div id="clientsActionMsg" class="action-msg" style="margin-bottom:12px"></div>
+
+      <div>
+        <table class="resp-table">
+          <thead>
+            <tr>
+              <th>Thiết bị</th>
+              <th>Kết nối</th>
+              <th>Địa chỉ IP</th>
+              <th>Địa chỉ MAC</th>
+              <th>Trạng thái</th>
+              <th>Hành động</th>
+            </tr>
+          </thead>
+          <tbody id="clientsTbody">
+            <tr><td colspan="6" class="empty-row">Nhấn "Tải lại" hoặc mở tab Thiết bị để xem danh sách.</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <div class="ctrl-box" style="margin-top:14px">
+        <h4>Chặn thủ công theo MAC</h4>
+        <div class="btn-row manual-mac-row">
+          <input type="text" id="clManualMac" class="at-input" placeholder="AA:BB:CC:DD:EE:FF">
+          <input type="text" id="clManualName" class="sms-input" placeholder="Tên gợi nhớ (tùy chọn)">
+          <button type="button" class="btn btn-danger" id="clManualBlockBtn">Chặn MAC</button>
+        </div>
+        <p class="sms-meta" style="margin-top:6px">Chặn bằng <code>fw4/nftables</code> theo MAC ở hook <code>forward</code> (ngắt Internet IPv4 &amp; IPv6, vẫn giữ truy cập trang quản trị <code>192.168.1.1</code> để có thể bỏ chặn).</p>
+      </div>
+    </div>
+  </div>
+</div>
+
+<script>
+(function () {
+  var API_URL = "/cgi-bin/wwan-status";
+  var EC20_ACTION_URL = "/cgi-bin/wwan-ec20-action";
+  var L860_ACTION_URL = "/cgi-bin/wwan-l860-action";
+  var DW_ACTION_URL = "/cgi-bin/wwan-dw5829-action";
+  var EC20_ALL_BANDS = [1, 3, 5, 8, 34, 38, 39, 40, 41];
+  var L860_ALL_BANDS = [1, 3, 5, 7, 8, 20, 28, 38, 40, 41];
+  var DW_ALL_BANDS = [1, 3, 5, 7, 8, 20, 28, 38, 40, 41];
+  var CARDS = ["dw5829", "l860", "ec20f"];
+  var ec20ControlsReady = false;
+  var ec20Synced = false;
+  var l860ControlsReady = false;
+  var l860Synced = false;
+  var dwControlsReady = false;
+  var dwSynced = false;
+  var META = {
+    dw5829: { title: "Dell DW5829e", chip: "T77W968 · Snapdragon X20 · Cat 16", cmd: "AT^DEBUG? / AT^CA_INFO?", hasCA: true, thermalTitle: "Nhiệt độ Modem" },
+    l860:   { title: "Fibocom L860-GL", chip: "Intel XMM7560 · Cat 16", cmd: "AT+GTCCINFO? / AT+GTCAINFO?", hasCA: true, thermalTitle: "Nhiệt độ Modem (MTSM)" },
+    ec20f:  { title: "Quectel EC20F", chip: "MDM9x07 · Cat 4", cmd: "AT+QENG / AT+QCSQ / AT+QTEMP", hasCA: false, thermalTitle: "Nhiệt độ 3 vùng (AT+QTEMP)" }
+  };
+
+  var viewMode = "auto"; // "auto" or card id
+  var detectedCard = "none";
+  var lastData = null;
+  var timerId = null;
+  var history = []; // [{t, rsrp, sinr}]
+  var MAX_HIST = 30;
+  var prevNet = null; // {ts, rx, tx}
+
+  function esc(v) {
+    if (v === null || v === undefined || v === "") return "—";
+    return String(v).replace(/[&<>"']/g, function (c) {
+      return ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c];
+    });
+  }
+
+  function fmtBytes(b) {
+    if (b === null || b === undefined || isNaN(b)) return "—";
+    var u = ["B", "KB", "MB", "GB", "TB"];
+    var i = 0, n = Number(b);
+    while (n >= 1024 && i < u.length - 1) { n /= 1024; i++; }
+    return (i === 0 ? n.toFixed(0) : n.toFixed(n < 10 ? 2 : 1)) + " " + u[i];
+  }
+
+  function fmtSpeed(bps) {
+    if (bps === null || bps === undefined || isNaN(bps) || bps < 0) return "—";
+    if (bps >= 1048576) return (bps / 1048576).toFixed(2) + " MB/s";
+    if (bps >= 1024) return (bps / 1024).toFixed(1) + " KB/s";
+    return Math.round(bps) + " B/s";
+  }
+
+  function rateRsrp(v) {
+    if (v === null || v === undefined) return { pct: 0, txt: "Không có", cls: "" };
+    var pct = Math.max(0, Math.min(100, ((v + 120) / 40) * 100));
+    if (v >= -85) return { pct: pct, txt: "Rất mạnh", cls: "good" };
+    if (v >= -95) return { pct: pct, txt: "Tốt", cls: "good" };
+    if (v >= -105) return { pct: pct, txt: "Trung bình", cls: "warn" };
+    return { pct: pct, txt: "Yếu", cls: "bad" };
+  }
+
+  function rateRsrq(v) {
+    if (v === null || v === undefined) return { pct: 0, txt: "Không có", cls: "" };
+    var pct = Math.max(0, Math.min(100, ((v + 20) / 17) * 100));
+    if (v >= -10) return { pct: pct, txt: "Rất tốt", cls: "good" };
+    if (v >= -15) return { pct: pct, txt: "Khá", cls: "warn" };
+    return { pct: pct, txt: "Nhiễu cao", cls: "bad" };
+  }
+
+  function rateSinr(v) {
+    if (v === null || v === undefined) return { pct: 0, txt: "Không có", cls: "" };
+    var pct = Math.max(0, Math.min(100, ((v + 5) / 30) * 100));
+    if (v >= 15) return { pct: pct, txt: "Xuất sắc", cls: "good" };
+    if (v >= 5) return { pct: pct, txt: "Ổn định", cls: "good" };
+    if (v >= 0) return { pct: pct, txt: "Trung bình", cls: "warn" };
+    return { pct: pct, txt: "Rất kém", cls: "bad" };
+  }
+
+  function rateRssi(v) {
+    if (v === null || v === undefined) return { pct: 0, txt: "Không có", cls: "" };
+    var pct = Math.max(0, Math.min(100, ((v + 113) / 62) * 100));
+    if (v >= -65) return { pct: pct, txt: "Rất mạnh", cls: "good" };
+    if (v >= -75) return { pct: pct, txt: "Tốt", cls: "good" };
+    if (v >= -85) return { pct: pct, txt: "Trung bình", cls: "warn" };
+    return { pct: pct, txt: "Yếu", cls: "bad" };
+  }
+
+  function rateCsq(v) {
+    if (v === null || v === undefined) return { pct: 0, txt: "Không có", cls: "" };
+    var pct = Math.max(0, Math.min(100, (v / 31) * 100));
+    if (v >= 20) return { pct: pct, txt: "Rất tốt (" + v + "/31)", cls: "good" };
+    if (v >= 12) return { pct: pct, txt: "Khá (" + v + "/31)", cls: "warn" };
+    return { pct: pct, txt: "Yếu (" + v + "/31)", cls: "bad" };
+  }
+
+  function buildChartSvg() {
+    var W = 720, H = 140, padL = 38, padR = 14, padT = 12, padB = 22;
+    var innerW = W - padL - padR, innerH = H - padT - padB;
+    var grid = "";
+    for (var i = 0; i <= 4; i++) {
+      var y = padT + (innerH * i / 4);
+      var lbl = Math.round(-75 - i * 12.5);
+      grid += '<line x1="' + padL + '" y1="' + y + '" x2="' + (W - padR) + '" y2="' + y + '" stroke="rgba(148,163,184,0.14)" stroke-dasharray="3,3"/>';
+      grid += '<text x="' + (padL - 6) + '" y="' + (y + 4) + '" fill="#8fa0bf" font-size="10" text-anchor="end">' + lbl + '</text>';
+    }
+    if (history.length < 2) {
+      return '<svg viewBox="0 0 ' + W + ' ' + H + '" class="chart-wrap">' + grid +
+        '<text x="' + (W / 2) + '" y="' + (H / 2) + '" fill="#8fa0bf" font-size="12" text-anchor="middle">Đang thu thập dữ liệu biểu đồ...</text></svg>';
+    }
+    var rsrpPts = [], sinrPts = [];
+    for (var k = 0; k < history.length; k++) {
+      var x = padL + (innerW * k / (MAX_HIST - 1));
+      if (history[k].rsrp !== null && history[k].rsrp !== undefined) {
+        var yr = padT + innerH * (1 - Math.max(0, Math.min(1, (history[k].rsrp + 125) / 50)));
+        rsrpPts.push(x.toFixed(1) + "," + yr.toFixed(1));
+      }
+      if (history[k].sinr !== null && history[k].sinr !== undefined) {
+        var ys = padT + innerH * (1 - Math.max(0, Math.min(1, (history[k].sinr + 10) / 40)));
+        sinrPts.push(x.toFixed(1) + "," + ys.toFixed(1));
+      }
+    }
+    var out = '<svg viewBox="0 0 ' + W + ' ' + H + '" class="chart-wrap">' + grid;
+    if (rsrpPts.length >= 2) {
+      out += '<polyline fill="none" stroke="var(--accent)" stroke-width="2.4" stroke-linejoin="round" stroke-linecap="round" points="' + rsrpPts.join(" ") + '"/>';
+    }
+    if (sinrPts.length >= 2) {
+      out += '<polyline fill="none" stroke="#f59e0b" stroke-width="2" stroke-dasharray="4,3" stroke-linejoin="round" stroke-linecap="round" points="' + sinrPts.join(" ") + '"/>';
+    }
+    out += '<text x="' + padL + '" y="' + (H - 5) + '" fill="#8fa0bf" font-size="10">Cũ nhất</text>';
+    out += '<text x="' + (W - padR) + '" y="' + (H - 5) + '" fill="#8fa0bf" font-size="10" text-anchor="end">Mới nhất</text>';
+    out += '</svg>';
+    return out;
+  }
+
+  function renderMetric(label, shortLabel, val, unit, info) {
+    var displayVal = (val === null || val === undefined) ? "—" : (typeof val === "number" ? String(Math.round(val * 10) / 10) : esc(val));
+    return '<div class="metric">' +
+      '<div class="mlabel"><span class="m-full">' + esc(label) + '</span><span class="m-short">' + esc(shortLabel) + '</span></div>' +
+      '<div class="mval ' + info.cls + '">' + displayVal + (displayVal !== "—" ? '<span class="munit">' + esc(unit) + '</span>' : '') + '</div>' +
+      '<div class="meter"><i style="width:' + info.pct.toFixed(0) + '%"></i></div>' +
+      '<div class="mstatus">' + esc(info.txt) + '</div>' +
+      '</div>';
+  }
+
+  function kv(k, v) {
+    return '<div class="kv"><span>' + esc(k) + '</span><strong>' + esc(v) + '</strong></div>';
+  }
+
+  function renderSimpleSignalHtml(cardTitle, isReal, data, speed) {
+    var sig = isReal ? (data.signal || {}) : {};
+    var cell = isReal ? (data.cell || {}) : {};
+    var hw = isReal ? (data.hardware || {}) : {};
+    var net = isReal ? (data.network || {}) : {};
+    var temps = isReal ? (data.temps || []) : [];
+    var ca = isReal ? (data.ca_carriers || []) : [];
+
+    var bars = sig.bars || 0;
+    var barHtml = "";
+    for (var b = 1; b <= 5; b++) {
+      barHtml += '<i class="bar b' + b + (b <= bars ? " on" : "") + '"></i>';
+    }
+
+    var mainTitle = isReal ? (cell.operator || cardTitle) : cardTitle;
+    var ratText = isReal ? (cell.rat || "Đang kết nối") : "Chưa gắn";
+    var bwShort = cell.dl_bw_mhz ? (cell.dl_bw_mhz + " MHz") : (cell.bandwidth || "");
+    var subParts = [];
+    if (isReal) {
+      subParts.push(cardTitle);
+      if (cell.band) subParts.push(cell.band);
+      if (bwShort) subParts.push(bwShort);
+    } else {
+      subParts.push("Đang chờ gắn card");
+    }
+
+    var mainTemp = (temps.length > 0 && temps[0].value !== undefined) ? (temps[0].value + "°C") : null;
+    var wanIp = net.modem_ip || net.ipv4 || null;
+    var simText = hw.sim_status ? (hw.sim_status === "READY" ? "Sẵn sàng" : hw.sim_status) : (hw.iccid ? "Đã nhận SIM" : null);
+    var caShort = ca.length > 1 ? ca.map(function (c) { return c.band || c.role; }).join(" + ") : null;
+
+    return '<div class="hero">' +
+        '<div class="hero-left">' +
+          '<div class="bars">' + barHtml + '</div>' +
+          '<div>' +
+            '<div class="hero-title"><h2>' + esc(mainTitle) + '</h2><span class="tag">' + esc(ratText) + '</span></div>' +
+            '<div class="hero-sub">' + esc(subParts.join(" · ")) + '</div>' +
+          '</div>' +
+        '</div>' +
+        '<div class="hero-right">' +
+          '<div class="hero-pct">' + (isReal ? esc(sig.percent || 0) + '%' : '—') + '</div>' +
+          '<div class="hero-qual">' + (isReal ? esc(sig.quality || "Không có sóng") : 'Offline') + '</div>' +
+        '</div>' +
+      '</div>' +
+
+      '<div class="metrics">' +
+        renderMetric("Cường độ sóng (RSRP)", "RSRP", sig.rsrp, "dBm", rateRsrp(sig.rsrp)) +
+        renderMetric("Độ ổn định (SINR)", "SINR", sig.sinr, "dB", rateSinr(sig.sinr)) +
+        renderMetric("Chất lượng (RSRQ)", "RSRQ", sig.rsrq, "dB", rateRsrq(sig.rsrq)) +
+      '</div>' +
+
+      '<div class="panel">' +
+        '<h3><span>Thông tin kết nối</span><span style="font-size:12px;color:var(--muted)">' + esc(net.interface ? (net.interface + " · " + net.state) : "") + '</span></h3>' +
+        '<div class="kv-grid">' +
+          kv("Nhà mạng / SIM", isReal ? ((cell.operator || "—") + (simText ? " (" + simText + ")" : "")) : null) +
+          kv("Băng tần", isReal ? ((cell.band || "—") + (bwShort ? " · " + bwShort : "") + (caShort ? " [" + caShort + "]" : "")) : null) +
+          kv("Địa chỉ IP WAN", wanIp) +
+          kv("Nhiệt độ", mainTemp) +
+          kv("Tốc độ mạng", speed ? ("↓ " + fmtSpeed(speed.rx) + " · ↑ " + fmtSpeed(speed.tx)) : "—") +
+          kv("Tổng lưu lượng", net.rx_bytes !== undefined ? ("↓ " + fmtBytes(net.rx_bytes) + " · ↑ " + fmtBytes(net.tx_bytes)) : null) +
+        '</div>' +
+      '</div>';
+  }
+
+  function renderEc20Telemetry(data, speed) {
+    var el = document.getElementById("ec20-telemetry");
+    var isReal = data && data.detected_card === "ec20f";
+    el.innerHTML = renderSimpleSignalHtml(META.ec20f.title, isReal, data, speed);
+    var techEl = document.getElementById("ec20TechLine");
+    if (techEl && isReal) {
+      var hw = data.hardware || {};
+      var cell = data.cell || {};
+      var sig = data.signal || {};
+      techEl.textContent = "IMEI: " + (hw.imei || "—") + " · ICCID: " + (hw.iccid || "—") +
+        " · PCI: " + (cell.pci !== null && cell.pci !== undefined ? cell.pci : "—") +
+        " · EARFCN: " + (cell.earfcn || "—") +
+        " · RSSI: " + (sig.rssi !== null && sig.rssi !== undefined ? sig.rssi + " dBm" : "—") +
+        " · CSQ: " + (sig.csq !== null && sig.csq !== undefined ? sig.csq + "/31" : "—") +
+        (hw.voltage_v ? (" · Nguồn: " + hw.voltage_v.toFixed(2) + " V") : "");
+    }
+    var abEl = document.getElementById("ec20ActiveBandsTxt");
+    if (abEl && isReal && data.ec20 && Array.isArray(data.ec20.lte_bands)) {
+      abEl.textContent = data.ec20.lte_bands.length ? ("Đang bật: B" + data.ec20.lte_bands.join(", B")) : "";
+    }
+  }
+
+  function setEc20ActionMsg(text, kind) {
+    var box = document.getElementById("ec20ActionMsg");
+    if (!box) return;
+    box.textContent = text;
+    box.className = "action-msg show " + (kind || "pending");
+  }
+
+  function callEc20Action(payload, onDone) {
+    setEc20ActionMsg("Đang gửi lệnh tới EC20F...", "pending");
+    fetch(EC20_ACTION_URL, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload)
+    })
+      .then(function (r) { return r.json(); })
+      .then(function (res) {
+        setEc20ActionMsg(res.message || (res.ok ? "Thành công" : "Thất bại"), res.ok ? "ok" : "err");
+        if (onDone) onDone(res);
+        if (payload.action !== "at_cmd") {
+          ec20Synced = false;
+          setTimeout(function () { fetchStatus(true); }, 1200);
+        }
+      })
+      .catch(function (err) {
+        setEc20ActionMsg("Lỗi gọi API: " + err, "err");
+      });
+  }
+
+  function syncEc20Controls(data) {
+    if (!ec20ControlsReady || !data || data.detected_card !== "ec20f") return;
+    var ec20 = data.ec20 || {};
+    if (ec20.nwscanmode !== undefined && ec20.nwscanmode !== null) {
+      var radios = document.querySelectorAll('input[name="ec20_scanmode"]');
+      for (var i = 0; i < radios.length; i++) {
+        radios[i].checked = (Number(radios[i].value) === Number(ec20.nwscanmode));
+      }
+    }
+    if (Array.isArray(ec20.lte_bands)) {
+      var chks = document.querySelectorAll('input[name="ec20_band"]');
+      for (var j = 0; j < chks.length; j++) {
+        var bn = Number(chks[j].value);
+        chks[j].checked = (ec20.lte_bands.indexOf(bn) !== -1);
+      }
+      var abEl = document.getElementById("ec20ActiveBandsTxt");
+      if (abEl) {
+        abEl.textContent = ec20.lte_bands.length ? ("Đang bật: B" + ec20.lte_bands.join(", B")) : "";
+      }
+    }
+    ec20Synced = true;
+  }
+
+  function initEc20Controls() {
+    if (ec20ControlsReady) return;
+    var wrap = document.getElementById("ec20-controls");
+    if (!wrap) return;
+    var bandBoxes = EC20_ALL_BANDS.map(function (b) {
+      return '<label class="band-chk"><input type="checkbox" name="ec20_band" value="' + b + '"><span>B' + b + '</span></label>';
+    }).join("");
+
+    wrap.innerHTML =
+      '<details class="debug" style="margin-top:0">' +
+        '<summary>Tùy chọn nâng cao &amp; Khóa Band (EC20F)</summary>' +
+        '<div style="margin-top:12px">' +
+          '<div id="ec20ActionMsg" class="action-msg" style="margin-top:0;margin-bottom:12px"></div>' +
+          '<div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:8px;margin-bottom:10px">' +
+            '<div id="ec20TechLine" class="sms-meta"></div>' +
+            '<button type="button" class="btn btn-sm" id="ec20SyncBtn">Đồng bộ từ modem</button>' +
+          '</div>' +
+          '<div class="ctrl-grid">' +
+            '<div class="ctrl-box">' +
+              '<h4><span>Khóa Band LTE</span><span id="ec20ActiveBandsTxt" class="sms-meta"></span></h4>' +
+              '<div class="band-grid">' + bandBoxes + '</div>' +
+              '<div class="btn-row">' +
+                '<button type="button" class="btn btn-accent" id="ec20ApplyBandsBtn">Áp dụng Band</button>' +
+                '<button type="button" class="btn" id="ec20ClearBandsBtn">Bỏ chọn hết</button>' +
+                '<button type="button" class="btn" id="ec20DefaultBandsBtn">Mặc định tất cả</button>' +
+              '</div>' +
+            '</div>' +
+
+            '<div class="ctrl-box">' +
+              '<h4>Chế độ mạng &amp; Thao tác nhanh</h4>' +
+              '<div class="radio-row">' +
+                '<label class="radio-opt"><input type="radio" name="ec20_scanmode" value="0"> Auto</label>' +
+                '<label class="radio-opt"><input type="radio" name="ec20_scanmode" value="3"> Chỉ 4G LTE</label>' +
+                '<label class="radio-opt"><input type="radio" name="ec20_scanmode" value="2"> Chỉ 3G</label>' +
+                '<label class="radio-opt"><input type="radio" name="ec20_scanmode" value="1"> Chỉ 2G</label>' +
+              '</div>' +
+              '<div class="btn-row">' +
+                '<button type="button" class="btn btn-accent" id="ec20ApplyModeBtn">Áp dụng chế độ</button>' +
+                '<button type="button" class="btn btn-warn" id="ec20ResetRfBtn">Reset sóng (Đổi IP)</button>' +
+                '<button type="button" class="btn btn-danger" id="ec20RebootBtn">Khởi động lại EC20F</button>' +
+              '</div>' +
+            '</div>' +
+          '</div>' +
+
+          '<div class="ctrl-box">' +
+            '<h4>Lệnh AT</h4>' +
+            '<div class="at-input-row">' +
+              '<input type="text" id="ec20AtInput" class="at-input" placeholder="Nhập lệnh AT..." value="ATI">' +
+              '<button type="button" class="btn btn-accent" id="ec20AtSendBtn">Gửi</button>' +
+            '</div>' +
+            '<div class="btn-row">' +
+              '<button type="button" class="btn btn-sm ec20-at-tpl" data-cmd="ATI">ATI</button>' +
+              '<button type="button" class="btn btn-sm ec20-at-tpl" data-cmd=\'AT+QENG="servingcell"\'>QENG</button>' +
+              '<button type="button" class="btn btn-sm ec20-at-tpl" data-cmd=\'AT+QCFG="band"\'>BAND</button>' +
+              '<button type="button" class="btn btn-sm ec20-at-tpl" data-cmd="AT+QTEMP">QTEMP</button>' +
+              '<button type="button" class="btn btn-sm ec20-at-tpl" data-cmd="AT+CGPADDR=1">IP WAN</button>' +
+            '</div>' +
+            '<pre id="ec20AtOut" class="at-out">Chưa gửi lệnh AT nào.</pre>' +
+          '</div>' +
+        '</div>' +
+      '</details>';
+
+    document.getElementById("ec20SyncBtn").addEventListener("click", function () {
+      ec20Synced = false;
+      fetchStatus(true);
+      setEc20ActionMsg("Đang đồng bộ cấu hình từ EC20F...", "pending");
+    });
+
+    document.getElementById("ec20ApplyModeBtn").addEventListener("click", function () {
+      var checked = document.querySelector('input[name="ec20_scanmode"]:checked');
+      if (!checked) { setEc20ActionMsg("Vui lòng chọn 1 chế độ mạng", "err"); return; }
+      callEc20Action({ action: "set_nwscanmode", mode: Number(checked.value) });
+    });
+
+    document.getElementById("ec20ApplyBandsBtn").addEventListener("click", function () {
+      var chks = document.querySelectorAll('input[name="ec20_band"]:checked');
+      var bands = [];
+      for (var i = 0; i < chks.length; i++) bands.push(Number(chks[i].value));
+      if (bands.length === 0) { setEc20ActionMsg("Vui lòng chọn ít nhất 1 band LTE", "err"); return; }
+      callEc20Action({ action: "set_bands", bands: bands });
+    });
+
+    document.getElementById("ec20ClearBandsBtn").addEventListener("click", function () {
+      var chks = document.querySelectorAll('input[name="ec20_band"]');
+      for (var i = 0; i < chks.length; i++) chks[i].checked = false;
+    });
+
+    document.getElementById("ec20DefaultBandsBtn").addEventListener("click", function () {
+      callEc20Action({ action: "set_bands", default: true });
+    });
+
+    document.getElementById("ec20ResetRfBtn").addEventListener("click", function () {
+      if (!confirm("Xác nhận reset sóng EC20F (AT+CFUN=0/1) để kết nối lại và đổi IP?")) return;
+      callEc20Action({ action: "reset_rf" });
+    });
+
+    document.getElementById("ec20RebootBtn").addEventListener("click", function () {
+      if (!confirm("Xác nhận khởi động lại EC20F (AT+CFUN=1,1)? Modem sẽ mất kết nối ~25 giây.")) return;
+      callEc20Action({ action: "reboot_modem" });
+    });
+
+    function sendAt() {
+      var cmd = document.getElementById("ec20AtInput").value.trim();
+      if (!cmd) return;
+      document.getElementById("ec20AtOut").textContent = "Đang chạy: " + cmd + " ...";
+      callEc20Action({ action: "at_cmd", cmd: cmd }, function (res) {
+        document.getElementById("ec20AtOut").textContent = res.response || res.message || "(không có phản hồi)";
+      });
+    }
+
+    document.getElementById("ec20AtSendBtn").addEventListener("click", sendAt);
+    document.getElementById("ec20AtInput").addEventListener("keydown", function (e) {
+      if (e.key === "Enter") sendAt();
+    });
+
+    var tpls = document.querySelectorAll(".ec20-at-tpl");
+    for (var k = 0; k < tpls.length; k++) {
+      tpls[k].addEventListener("click", function () {
+        document.getElementById("ec20AtInput").value = this.getAttribute("data-cmd");
+        sendAt();
+      });
+    }
+
+    ec20ControlsReady = true;
+  }
+
+  function setL860ActionMsg(text, kind) {
+    var box = document.getElementById("l860ActionMsg");
+    if (!box) return;
+    box.textContent = text;
+    box.className = "action-msg show " + (kind || "pending");
+  }
+
+  function callL860Action(payload, onDone) {
+    setL860ActionMsg("Đang gửi lệnh tới L860-GL...", "pending");
+    fetch(L860_ACTION_URL, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload)
+    })
+      .then(function (r) { return r.json(); })
+      .then(function (res) {
+        if (res && res.auth_required) { showLoginScreen(); return; }
+        setL860ActionMsg(res.message || (res.ok ? "Thành công" : "Thất bại"), res.ok ? "ok" : "err");
+        if (onDone) onDone(res);
+        if (payload.action !== "at_cmd") {
+          l860Synced = false;
+          setTimeout(function () { fetchStatus(true); }, 1500);
+        }
+      })
+      .catch(function (err) {
+        setL860ActionMsg("Lỗi gọi API: " + err, "err");
+      });
+  }
+
+  function syncL860Controls(data) {
+    if (!l860ControlsReady || !data || data.detected_card !== "l860") return;
+    var l8 = data.l860 || {};
+    if (l8.rat !== undefined && l8.rat !== null) {
+      var target = (l8.rat === 2) ? 2 : ((l8.rat === 1) ? 1 : 4);
+      var radios = document.querySelectorAll('input[name="l860_mode"]');
+      for (var i = 0; i < radios.length; i++) {
+        radios[i].checked = (Number(radios[i].value) === target);
+      }
+    }
+    if (Array.isArray(l8.lte_bands)) {
+      var chks = document.querySelectorAll('input[name="l860_band"]');
+      for (var j = 0; j < chks.length; j++) {
+        var bn = Number(chks[j].value);
+        chks[j].checked = (l8.lte_bands.indexOf(bn) !== -1);
+      }
+      var abEl = document.getElementById("l860ActiveBandsTxt");
+      if (abEl) {
+        abEl.textContent = l8.lte_bands.length ? ("Đang bật: B" + l8.lte_bands.join(", B")) : "";
+      }
+    }
+    l860Synced = true;
+  }
+
+  function initL860Controls() {
+    if (l860ControlsReady) return;
+    var wrap = document.getElementById("l860-controls");
+    if (!wrap) return;
+    var bandBoxes = L860_ALL_BANDS.map(function (b) {
+      return '<label class="band-chk"><input type="checkbox" name="l860_band" value="' + b + '"><span>B' + b + '</span></label>';
+    }).join("");
+
+    wrap.innerHTML =
+      '<details class="debug" style="margin-top:0">' +
+        '<summary>Tùy chọn nâng cao &amp; Khóa Band (L860-GL)</summary>' +
+        '<div style="margin-top:12px">' +
+          '<div id="l860ActionMsg" class="action-msg" style="margin-top:0;margin-bottom:12px"></div>' +
+          '<div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:8px;margin-bottom:10px">' +
+            '<div id="l860TechLine" class="sms-meta"></div>' +
+            '<button type="button" class="btn btn-sm" id="l860SyncBtn">Đồng bộ từ modem</button>' +
+          '</div>' +
+          '<div class="ctrl-grid">' +
+            '<div class="ctrl-box">' +
+              '<h4><span>Khóa Band LTE (AT+XACT)</span><span id="l860ActiveBandsTxt" class="sms-meta"></span></h4>' +
+              '<div class="band-grid">' + bandBoxes + '</div>' +
+              '<div class="btn-row">' +
+                '<button type="button" class="btn btn-accent" id="l860ApplyBandsBtn">Áp dụng Band</button>' +
+                '<button type="button" class="btn" id="l860ClearBandsBtn">Bỏ chọn hết</button>' +
+                '<button type="button" class="btn" id="l860DefaultBandsBtn">Mặc định tất cả</button>' +
+              '</div>' +
+            '</div>' +
+
+            '<div class="ctrl-box">' +
+              '<h4>Chế độ mạng &amp; Thao tác nhanh</h4>' +
+              '<div class="radio-row">' +
+                '<label class="radio-opt"><input type="radio" name="l860_mode" value="4"> Auto (3G/4G)</label>' +
+                '<label class="radio-opt"><input type="radio" name="l860_mode" value="2"> Chỉ 4G LTE</label>' +
+                '<label class="radio-opt"><input type="radio" name="l860_mode" value="1"> Chỉ 3G</label>' +
+              '</div>' +
+              '<div class="btn-row">' +
+                '<button type="button" class="btn btn-accent" id="l860ApplyModeBtn">Áp dụng chế độ</button>' +
+                '<button type="button" class="btn btn-warn" id="l860ResetRfBtn">Reset sóng (Đổi IP)</button>' +
+                '<button type="button" class="btn btn-danger" id="l860RebootBtn">Khởi động lại L860</button>' +
+              '</div>' +
+            '</div>' +
+          '</div>' +
+
+          '<div class="ctrl-box">' +
+            '<h4>Lệnh AT (L860-GL)</h4>' +
+            '<div class="at-input-row">' +
+              '<input type="text" id="l860AtInput" class="at-input" placeholder="Nhập lệnh AT..." value="AT+XLEC?">' +
+              '<button type="button" class="btn btn-accent" id="l860AtSendBtn">Gửi</button>' +
+            '</div>' +
+            '<div class="btn-row">' +
+              '<button type="button" class="btn btn-sm l860-at-tpl" data-cmd="AT+XLEC?">XLEC</button>' +
+              '<button type="button" class="btn btn-sm l860-at-tpl" data-cmd="AT+XMCI=1">XMCI</button>' +
+              '<button type="button" class="btn btn-sm l860-at-tpl" data-cmd="AT+XCESQ?">XCESQ</button>' +
+              '<button type="button" class="btn btn-sm l860-at-tpl" data-cmd="AT+XACT?">BAND</button>' +
+              '<button type="button" class="btn btn-sm l860-at-tpl" data-cmd="AT+MTSM=1">Nhiệt độ</button>' +
+            '</div>' +
+            '<pre id="l860AtOut" class="at-out">Chưa gửi lệnh AT nào.</pre>' +
+          '</div>' +
+        '</div>' +
+      '</details>';
+
+    document.getElementById("l860SyncBtn").addEventListener("click", function () {
+      l860Synced = false;
+      fetchStatus(true);
+      setL860ActionMsg("Đang đồng bộ cấu hình từ L860-GL...", "pending");
+    });
+
+    document.getElementById("l860ApplyModeBtn").addEventListener("click", function () {
+      var checked = document.querySelector('input[name="l860_mode"]:checked');
+      if (!checked) { setL860ActionMsg("Vui lòng chọn 1 chế độ mạng", "err"); return; }
+      callL860Action({ action: "set_mode", mode: Number(checked.value) });
+    });
+
+    document.getElementById("l860ApplyBandsBtn").addEventListener("click", function () {
+      var chks = document.querySelectorAll('input[name="l860_band"]:checked');
+      var bands = [];
+      for (var i = 0; i < chks.length; i++) bands.push(Number(chks[i].value));
+      if (bands.length === 0) { setL860ActionMsg("Vui lòng chọn ít nhất 1 band LTE", "err"); return; }
+      callL860Action({ action: "set_bands", bands: bands });
+    });
+
+    document.getElementById("l860ClearBandsBtn").addEventListener("click", function () {
+      var chks = document.querySelectorAll('input[name="l860_band"]');
+      for (var i = 0; i < chks.length; i++) chks[i].checked = false;
+    });
+
+    document.getElementById("l860DefaultBandsBtn").addEventListener("click", function () {
+      callL860Action({ action: "set_bands", default: true });
+    });
+
+    document.getElementById("l860ResetRfBtn").addEventListener("click", function () {
+      if (!confirm("Xác nhận reset sóng L860-GL (AT+CFUN=4/1) để kết nối lại và đổi IP?")) return;
+      callL860Action({ action: "reset_rf" });
+    });
+
+    document.getElementById("l860RebootBtn").addEventListener("click", function () {
+      if (!confirm("Xác nhận khởi động lại L860-GL? Modem sẽ mất kết nối ~25 giây.")) return;
+      callL860Action({ action: "reboot_modem" });
+    });
+
+    function sendL860At() {
+      var cmd = document.getElementById("l860AtInput").value.trim();
+      if (!cmd) return;
+      document.getElementById("l860AtOut").textContent = "Đang chạy: " + cmd + " ...";
+      callL860Action({ action: "at_cmd", cmd: cmd }, function (res) {
+        document.getElementById("l860AtOut").textContent = res.response || res.message || "(không có phản hồi)";
+      });
+    }
+
+    document.getElementById("l860AtSendBtn").addEventListener("click", sendL860At);
+    document.getElementById("l860AtInput").addEventListener("keydown", function (e) {
+      if (e.key === "Enter") sendL860At();
+    });
+
+    var tpls = document.querySelectorAll(".l860-at-tpl");
+    for (var k = 0; k < tpls.length; k++) {
+      tpls[k].addEventListener("click", function () {
+        document.getElementById("l860AtInput").value = this.getAttribute("data-cmd");
+        sendL860At();
+      });
+    }
+
+    l860ControlsReady = true;
+  }
+
+  function renderL860Section(data, speed) {
+    initL860Controls();
+    var telEl = document.getElementById("l860-telemetry");
+    var isReal = data && data.detected_card === "l860";
+    if (telEl) {
+      telEl.innerHTML = renderSimpleSignalHtml(META.l860.title, isReal, data, speed);
+    }
+    var techEl = document.getElementById("l860TechLine");
+    if (techEl && isReal) {
+      var hw = data.hardware || {};
+      var cell = data.cell || {};
+      var ca = data.ca_carriers || [];
+      var caShort = ca.length > 1 ? (" · CA: " + ca.map(function (c) { return (c.band || "") + (c.bandwidth ? "(" + c.bandwidth + ")" : ""); }).join("+")) : "";
+      techEl.textContent = "IMEI: " + (hw.imei || "—") + " · ICCID: " + (hw.iccid || "—") +
+        " · PCI: " + (cell.pci !== null && cell.pci !== undefined ? cell.pci : "—") +
+        " · EARFCN: " + (cell.earfcn || "—") +
+        " · FW: " + (hw.firmware || "—") + caShort;
+    }
+    var abEl = document.getElementById("l860ActiveBandsTxt");
+    if (abEl && isReal && data.l860 && Array.isArray(data.l860.lte_bands)) {
+      abEl.textContent = data.l860.lte_bands.length ? ("Đang bật: B" + data.l860.lte_bands.join(", B")) : "";
+    }
+    if (isReal && !l860Synced) {
+      syncL860Controls(data);
+    }
+  }
+
+  function setDwActionMsg(text, kind) {
+    var box = document.getElementById("dwActionMsg");
+    if (!box) return;
+    box.textContent = text;
+    box.className = "action-msg show " + (kind || "pending");
+  }
+
+  function callDwAction(payload, onDone) {
+    setDwActionMsg("Đang gửi lệnh tới DW5829e...", "pending");
+    fetch(DW_ACTION_URL, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload)
+    })
+      .then(function (r) { return r.json(); })
+      .then(function (res) {
+        if (res && res.auth_required) { showLoginScreen(); return; }
+        setDwActionMsg(res.message || (res.ok ? "Thành công" : "Thất bại"), res.ok ? "ok" : "err");
+        if (onDone) onDone(res);
+        if (payload.action !== "at_cmd") {
+          dwSynced = false;
+          setTimeout(function () { fetchStatus(true); }, 1500);
+        }
+      })
+      .catch(function (err) {
+        setDwActionMsg("Lỗi gọi API: " + err, "err");
+      });
+  }
+
+  function syncDwControls(data) {
+    if (!dwControlsReady || !data || data.detected_card !== "dw5829") return;
+    var dw = data.dw5829 || {};
+    if (Array.isArray(dw.lte_bands)) {
+      var chks = document.querySelectorAll('input[name="dw_band"]');
+      for (var j = 0; j < chks.length; j++) {
+        var bn = Number(chks[j].value);
+        chks[j].checked = (dw.lte_bands.indexOf(bn) !== -1);
+      }
+      var abEl = document.getElementById("dwActiveBandsTxt");
+      if (abEl) {
+        abEl.textContent = dw.lte_bands.length ? ("Đang bật: B" + dw.lte_bands.join(", B")) : "";
+      }
+    }
+    dwSynced = true;
+  }
+
+  function initDwControls() {
+    if (dwControlsReady) return;
+    var wrap = document.getElementById("dw5829-controls");
+    if (!wrap) return;
+    var bandBoxes = DW_ALL_BANDS.map(function (b) {
+      return '<label class="band-chk"><input type="checkbox" name="dw_band" value="' + b + '"><span>B' + b + '</span></label>';
+    }).join("");
+
+    wrap.innerHTML =
+      '<details class="debug" style="margin-top:0">' +
+        '<summary>Tùy chọn nâng cao &amp; Khóa Band (DW5829e)</summary>' +
+        '<div style="margin-top:12px">' +
+          '<div id="dwActionMsg" class="action-msg" style="margin-top:0;margin-bottom:12px"></div>' +
+          '<div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:8px;margin-bottom:10px">' +
+            '<div id="dwTechLine" class="sms-meta"></div>' +
+            '<button type="button" class="btn btn-sm" id="dwSyncBtn">Đồng bộ từ modem</button>' +
+          '</div>' +
+          '<div class="ctrl-grid">' +
+            '<div class="ctrl-box">' +
+              '<h4><span>Khóa Band LTE (mmcli)</span><span id="dwActiveBandsTxt" class="sms-meta"></span></h4>' +
+              '<div class="band-grid">' + bandBoxes + '</div>' +
+              '<div class="btn-row">' +
+                '<button type="button" class="btn btn-accent" id="dwApplyBandsBtn">Áp dụng Band</button>' +
+                '<button type="button" class="btn" id="dwClearBandsBtn">Bỏ chọn hết</button>' +
+                '<button type="button" class="btn" id="dwDefaultBandsBtn">Mặc định tất cả</button>' +
+              '</div>' +
+            '</div>' +
+
+            '<div class="ctrl-box">' +
+              '<h4>Chế độ mạng &amp; Thao tác nhanh</h4>' +
+              '<div class="radio-row">' +
+                '<label class="radio-opt"><input type="radio" name="dw_mode" value="auto" checked> Auto (3G/4G)</label>' +
+                '<label class="radio-opt"><input type="radio" name="dw_mode" value="4g"> Chỉ 4G LTE</label>' +
+                '<label class="radio-opt"><input type="radio" name="dw_mode" value="3g"> Chỉ 3G</label>' +
+              '</div>' +
+              '<div class="btn-row">' +
+                '<button type="button" class="btn btn-accent" id="dwApplyModeBtn">Áp dụng chế độ</button>' +
+                '<button type="button" class="btn btn-warn" id="dwResetRfBtn">Reset sóng (Đổi IP)</button>' +
+                '<button type="button" class="btn btn-danger" id="dwRebootBtn">Khởi động lại DW5829e</button>' +
+              '</div>' +
+            '</div>' +
+          '</div>' +
+
+          '<div class="ctrl-box">' +
+            '<h4>Lệnh AT (DW5829e)</h4>' +
+            '<div class="at-input-row">' +
+              '<input type="text" id="dwAtInput" class="at-input" placeholder="Nhập lệnh AT..." value="AT^DEBUG?">' +
+              '<button type="button" class="btn btn-accent" id="dwAtSendBtn">Gửi</button>' +
+            '</div>' +
+            '<div class="btn-row">' +
+              '<button type="button" class="btn btn-sm dw-at-tpl" data-cmd="AT^DEBUG?">DEBUG</button>' +
+              '<button type="button" class="btn btn-sm dw-at-tpl" data-cmd="AT^CA_INFO?">CA</button>' +
+              '<button type="button" class="btn btn-sm dw-at-tpl" data-cmd="AT^TEMP?">TEMP</button>' +
+              '<button type="button" class="btn btn-sm dw-at-tpl" data-cmd="AT^BAND_PREF_EXT?">BAND</button>' +
+              '<button type="button" class="btn btn-sm dw-at-tpl" data-cmd="AT^SLMODE?">SLMODE</button>' +
+            '</div>' +
+            '<pre id="dwAtOut" class="at-out">Chưa gửi lệnh AT nào.</pre>' +
+          '</div>' +
+        '</div>' +
+      '</details>';
+
+    document.getElementById("dwSyncBtn").addEventListener("click", function () {
+      dwSynced = false;
+      fetchStatus(true);
+      setDwActionMsg("Đang đồng bộ cấu hình từ DW5829e...", "pending");
+    });
+
+    document.getElementById("dwApplyModeBtn").addEventListener("click", function () {
+      var checked = document.querySelector('input[name="dw_mode"]:checked');
+      if (!checked) { setDwActionMsg("Vui lòng chọn 1 chế độ mạng", "err"); return; }
+      callDwAction({ action: "set_mode", mode: checked.value });
+    });
+
+    document.getElementById("dwApplyBandsBtn").addEventListener("click", function () {
+      var chks = document.querySelectorAll('input[name="dw_band"]:checked');
+      var bands = [];
+      for (var i = 0; i < chks.length; i++) bands.push(Number(chks[i].value));
+      if (bands.length === 0) { setDwActionMsg("Vui lòng chọn ít nhất 1 band LTE", "err"); return; }
+      callDwAction({ action: "set_bands", bands: bands });
+    });
+
+    document.getElementById("dwClearBandsBtn").addEventListener("click", function () {
+      var chks = document.querySelectorAll('input[name="dw_band"]');
+      for (var i = 0; i < chks.length; i++) chks[i].checked = false;
+    });
+
+    document.getElementById("dwDefaultBandsBtn").addEventListener("click", function () {
+      callDwAction({ action: "set_bands", default: true });
+    });
+
+    document.getElementById("dwResetRfBtn").addEventListener("click", function () {
+      if (!confirm("Xác nhận reset sóng DW5829e (AT+CFUN=0/1) để kết nối lại và đổi IP?")) return;
+      callDwAction({ action: "reset_rf" });
+    });
+
+    document.getElementById("dwRebootBtn").addEventListener("click", function () {
+      if (!confirm("Xác nhận khởi động lại DW5829e (AT+CFUN=1,1)? Modem sẽ mất kết nối ~30 giây.")) return;
+      callDwAction({ action: "reboot_modem" });
+    });
+
+    function sendDwAt() {
+      var cmd = document.getElementById("dwAtInput").value.trim();
+      if (!cmd) return;
+      document.getElementById("dwAtOut").textContent = "Đang chạy: " + cmd + " ...";
+      callDwAction({ action: "at_cmd", cmd: cmd }, function (res) {
+        document.getElementById("dwAtOut").textContent = res.response || res.message || "(không có phản hồi)";
+      });
+    }
+
+    document.getElementById("dwAtSendBtn").addEventListener("click", sendDwAt);
+    document.getElementById("dwAtInput").addEventListener("keydown", function (e) {
+      if (e.key === "Enter") sendDwAt();
+    });
+
+    var tpls = document.querySelectorAll(".dw-at-tpl");
+    for (var k = 0; k < tpls.length; k++) {
+      tpls[k].addEventListener("click", function () {
+        document.getElementById("dwAtInput").value = this.getAttribute("data-cmd");
+        sendDwAt();
+      });
+    }
+
+    dwControlsReady = true;
+  }
+
+  function renderDwSection(data, speed) {
+    initDwControls();
+    var telEl = document.getElementById("dw5829-telemetry");
+    var isReal = data && data.detected_card === "dw5829";
+    if (telEl) {
+      telEl.innerHTML = renderSimpleSignalHtml(META.dw5829.title, isReal, data, speed);
+    }
+    var techEl = document.getElementById("dwTechLine");
+    if (techEl && isReal) {
+      var hw = data.hardware || {};
+      var cell = data.cell || {};
+      var sig = data.signal || {};
+      var ca = data.ca_carriers || [];
+      var caShort = ca.length > 1 ? (" · CA: " + ca.map(function (c) { return (c.band || "") + (c.bandwidth ? "(" + c.bandwidth + ")" : ""); }).join("+")) : "";
+      techEl.textContent = "IMEI: " + (hw.imei || "—") + " · ICCID: " + (hw.iccid || "—") +
+        " · PCI: " + (cell.pci !== null && cell.pci !== undefined ? cell.pci : "—") +
+        " · EARFCN: " + (cell.earfcn || "—") +
+        " · RSSI: " + (sig.rssi !== null && sig.rssi !== undefined ? sig.rssi + " dBm" : "—") +
+        " · FW: " + (hw.firmware || "—") + caShort;
+    }
+    var abEl = document.getElementById("dwActiveBandsTxt");
+    if (abEl && isReal && data.dw5829 && Array.isArray(data.dw5829.lte_bands)) {
+      abEl.textContent = data.dw5829.lte_bands.length ? ("Đang bật: B" + data.dw5829.lte_bands.join(", B")) : "";
+    }
+    if (isReal && !dwSynced) {
+      syncDwControls(data);
+    }
+  }
+
+  function renderCardSection(cardId, data, speed) {
+    if (cardId === "ec20f") {
+      initEc20Controls();
+      renderEc20Telemetry(data, speed);
+      if (data && data.detected_card === "ec20f" && !ec20Synced) {
+        syncEc20Controls(data);
+      }
+      return;
+    }
+    if (cardId === "l860") {
+      renderL860Section(data, speed);
+      return;
+    }
+    if (cardId === "dw5829") {
+      renderDwSection(data, speed);
+      return;
+    }
+    var el = document.getElementById("section-" + cardId);
+    var m = META[cardId];
+    var isReal = data && data.detected_card === cardId;
+    el.innerHTML = renderSimpleSignalHtml(m.title, isReal, data, speed);
+  }
+
+  function applyVisibility() {
+    var activeCard = viewMode === "auto" ? detectedCard : viewMode;
+    CARDS.forEach(function (c) {
+      var pill = document.getElementById("pill-" + c);
+      var badge = document.getElementById("badge-" + c);
+      var sec = document.getElementById("section-" + c);
+      var isDetected = (detectedCard === c);
+      pill.classList.toggle("selected", activeCard === c);
+      badge.classList.toggle("active", isDetected);
+      badge.querySelector("span").textContent = isDetected ? "Đang hoạt động" : "Chưa gắn";
+      sec.classList.toggle("active", activeCard === c);
+    });
+    document.getElementById("emptyState").classList.toggle("show", activeCard === "none");
+    document.getElementById("previewBanner").classList.toggle("show", viewMode !== "auto" && viewMode !== detectedCard);
+  }
+
+  function updateUI(data, speed) {
+    lastData = data;
+    detectedCard = (data && CARDS.indexOf(data.detected_card) !== -1) ? data.detected_card : "none";
+    applyVisibility();
+
+    if (detectedCard !== "none") {
+      renderCardSection(detectedCard, data, speed);
+    }
+    if (viewMode !== "auto" && viewMode !== detectedCard) {
+      renderCardSection(viewMode, data, null);
+    }
+    document.getElementById("lastUpdate").textContent = "Cập nhật: " + (data.time_str || new Date().toLocaleTimeString());
+    var rawEl = document.getElementById("rawJson");
+    if (rawEl) rawEl.textContent = JSON.stringify(data, null, 2);
+  }
+
+  function fetchStatus(fresh) {
+    if (!isAuthenticated) return;
+    var url = API_URL + (fresh ? "?fresh=1&t=" : "?t=") + Date.now();
+    fetch(url, { cache: "no-store" })
+      .then(function (r) { return r.json(); })
+      .then(function (data) {
+        if (data && data.auth_required) {
+          showLoginScreen();
+          return;
+        }
+        var speed = null;
+        var net = data.network || {};
+        var now = Date.now();
+        if (net.rx_bytes !== undefined && net.tx_bytes !== undefined) {
+          if (prevNet && prevNet.iface === net.interface) {
+            var dt = (now - prevNet.ts) / 1000;
+            if (dt > 0.3 && net.rx_bytes >= prevNet.rx && net.tx_bytes >= prevNet.tx) {
+              speed = { rx: (net.rx_bytes - prevNet.rx) / dt, tx: (net.tx_bytes - prevNet.tx) / dt };
+            }
+          }
+          prevNet = { ts: now, rx: net.rx_bytes, tx: net.tx_bytes, iface: net.interface };
+        }
+        if (data.detected_card && data.detected_card !== "none" && data.signal) {
+          history.push({ t: now, rsrp: data.signal.rsrp, sinr: data.signal.sinr });
+          if (history.length > MAX_HIST) history.shift();
+        }
+        updateUI(data, speed);
+        try { localStorage.setItem("wwan_last_status", JSON.stringify(data)); } catch (e) {}
+      })
+      .catch(function (err) {
+        document.getElementById("lastUpdate").textContent = "Lỗi kết nối API";
+        var rawEl = document.getElementById("rawJson");
+        if (rawEl) rawEl.textContent = String(err);
+      });
+  }
+
+  function startTimer() {
+    if (timerId) { clearInterval(timerId); timerId = null; }
+    var ms = parseInt(document.getElementById("intervalSel").value, 10);
+    if (ms > 0) {
+      timerId = setInterval(function () {
+        if (currentView === "wwan" && !document.hidden) fetchStatus(false);
+      }, ms);
+    }
+  }
+
+  CARDS.forEach(function (c) {
+    document.getElementById("pill-" + c).addEventListener("click", function () {
+      if (c === detectedCard) {
+        viewMode = "auto";
+      } else {
+        viewMode = c;
+      }
+      applyVisibility();
+      if (lastData) renderCardSection(c, lastData, null);
+    });
+  });
+
+  document.getElementById("backAutoBtn").addEventListener("click", function () {
+    viewMode = "auto";
+    applyVisibility();
+    if (lastData && detectedCard !== "none") renderCardSection(detectedCard, lastData, null);
+  });
+
+  document.getElementById("refreshBtn").addEventListener("click", function () { fetchStatus(true); });
+  document.getElementById("intervalSel").addEventListener("change", startTimer);
+
+  // ===== Primary Tab Navigation (WWAN / SMS / Wi-Fi / TTL / Clients) =====
+  var SMS_API = "/cgi-bin/wwan-sms";
+  var WIFI_API = "/cgi-bin/wwan-wifi";
+  var TTL_API = "/cgi-bin/wwan-ttl";
+  var WD_API = "/cgi-bin/wwan-watchdog";
+  var CLIENTS_API = "/cgi-bin/wwan-clients";
+  var smsLoaded = false;
+  var wifiLoaded = false;
+  var ttlLoaded = false;
+  var wdLoaded = false;
+  var clientsLoaded = false;
+  var clientsData = [];
+  var clientsFilter = "all";
+  var currentView = "wwan";
+
+  function switchView(view) {
+    currentView = view;
+    var tabs = document.querySelectorAll(".nav-tab");
+    var views = document.querySelectorAll(".main-view");
+    for (var i = 0; i < tabs.length; i++) {
+      tabs[i].classList.toggle("active", tabs[i].getAttribute("data-view") === view);
+    }
+    for (var j = 0; j < views.length; j++) {
+      views[j].classList.toggle("active", views[j].id === "view-" + view);
+    }
+    if (window.innerWidth <= 680 && window.scrollY > 40) {
+      window.scrollTo({ top: 0, behavior: "smooth" });
+    }
+    if (view === "wwan") fetchStatus(false);
+    if (view === "sms" && !smsLoaded) loadSms();
+    if (view === "wifi" && !wifiLoaded) loadWifi();
+    if (view === "ttl" && !ttlLoaded) loadTtl();
+    if (view === "ttl" && !wdLoaded) loadWatchdog();
+    if (view === "clients" && !clientsLoaded) loadClients();
+  }
+
+  var navTabs = document.querySelectorAll(".nav-tab");
+  for (var t = 0; t < navTabs.length; t++) {
+    navTabs[t].addEventListener("click", function () {
+      switchView(this.getAttribute("data-view"));
+    });
+  }
+
+  // ===== SMS Logic =====
+  function setSmsMsg(text, kind) {
+    var box = document.getElementById("smsActionMsg");
+    if (!box) return;
+    box.textContent = text;
+    box.className = "action-msg show " + (kind || "pending");
+  }
+
+  function updateSmsCharInfo() {
+    var txt = document.getElementById("smsText").value || "";
+    var isAscii = /^[\x0A\x0D\x20-\x7E]*$/.test(txt);
+    var len = txt.length;
+    var limit = isAscii ? 160 : (len <= 70 ? 70 : Math.ceil(len / 67) * 67);
+    var parts = isAscii ? 1 : (len <= 70 ? 1 : Math.ceil(len / 67));
+    document.getElementById("smsCharInfo").textContent = len + " / " + limit + " · " + (isAscii ? "GSM-7" : "Unicode (" + parts + " phần)");
+  }
+
+  function loadSms() {
+    var listEl = document.getElementById("smsList");
+    listEl.innerHTML = '<div class="empty-row">Đang đọc tin nhắn từ modem...</div>';
+    fetch(SMS_API + "?action=list&t=" + Date.now(), { cache: "no-store" })
+      .then(function (r) { return r.json(); })
+      .then(function (res) {
+        smsLoaded = true;
+        if (!res.ok) {
+          listEl.innerHTML = '<div class="empty-row bad">' + esc(res.message || "Không thể đọc tin nhắn") + '</div>';
+          return;
+        }
+        var st = res.storage || {};
+        document.getElementById("smsStorageInfo").textContent = "(" + (st.mem || "ME") + ": " + (st.used || 0) + "/" + (st.total || 255) + ")";
+        var msgs = res.messages || [];
+        document.getElementById("smsCountBadge").textContent = String(msgs.length);
+        if (msgs.length === 0) {
+          listEl.innerHTML = '<div class="empty-row">Hộp thư trống.</div>';
+          return;
+        }
+        listEl.innerHTML = msgs.map(function (m, idx) {
+          var partTag = m.parts > 1 ? ' <span class="band-chip">' + m.parts + ' phần</span>' : '';
+          var newTag = m.unread ? ' <span class="mini-tag ok">Mới</span>' : '';
+          return '<div class="sms-card">' +
+            '<div class="sms-head">' +
+              '<div><span class="sms-sender">' + esc(m.sender) + '</span>' + partTag + newTag + '</div>' +
+              '<div class="btn-row"><span class="sms-time">' + esc(m.timestamp) + '</span>' +
+              '<button type="button" class="btn btn-sm btn-danger sms-del-btn" data-indices="' + esc((m.indices || []).join(",")) + '">Xóa</button></div>' +
+            '</div>' +
+            '<div class="sms-body">' + esc(m.text) + '</div>' +
+          '</div>';
+        }).join("");
+
+        var delBtns = listEl.querySelectorAll(".sms-del-btn");
+        for (var i = 0; i < delBtns.length; i++) {
+          delBtns[i].addEventListener("click", function () {
+            var raw = this.getAttribute("data-indices") || "";
+            var idxs = raw.split(",").filter(Boolean).map(Number);
+            if (!idxs.length || !confirm("Xác nhận xóa tin nhắn này?")) return;
+            setSmsMsg("Đang xóa tin nhắn...", "pending");
+            fetch(SMS_API, {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ action: "delete", indices: idxs })
+            })
+              .then(function (r) { return r.json(); })
+              .then(function (d) {
+                setSmsMsg(d.message || (d.ok ? "Đã xóa" : "Lỗi"), d.ok ? "ok" : "err");
+                loadSms();
+              })
+              .catch(function (e) { setSmsMsg("Lỗi: " + e, "err"); });
+          });
+        }
+      })
+      .catch(function (err) {
+        listEl.innerHTML = '<div class="empty-row bad">Lỗi kết nối SMS API: ' + esc(err) + '</div>';
+      });
+  }
+
+  document.getElementById("smsText").addEventListener("input", updateSmsCharInfo);
+  document.getElementById("smsReloadBtn").addEventListener("click", loadSms);
+  document.getElementById("smsClearBtn").addEventListener("click", function () {
+    document.getElementById("smsTo").value = "";
+    document.getElementById("smsText").value = "";
+    updateSmsCharInfo();
+  });
+
+  document.getElementById("smsSendBtn").addEventListener("click", function () {
+    var to = document.getElementById("smsTo").value.trim();
+    var text = document.getElementById("smsText").value;
+    if (!to || !text.trim()) { setSmsMsg("Vui lòng nhập số điện thoại và nội dung tin nhắn", "err"); return; }
+    setSmsMsg("Đang gửi tin nhắn tới " + to + "...", "pending");
+    fetch(SMS_API, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ action: "send", to: to, text: text })
+    })
+      .then(function (r) { return r.json(); })
+      .then(function (d) {
+        setSmsMsg(d.message || (d.ok ? "Đã gửi" : "Thất bại"), d.ok ? "ok" : "err");
+        if (d.ok) {
+          document.getElementById("smsText").value = "";
+          updateSmsCharInfo();
+        }
+      })
+      .catch(function (e) { setSmsMsg("Lỗi gửi SMS: " + e, "err"); });
+  });
+
+  document.getElementById("smsDelAllBtn").addEventListener("click", function () {
+    if (!confirm("Xác nhận xóa TOÀN BỘ tin nhắn trong bộ nhớ modem?")) return;
+    setSmsMsg("Đang xóa toàn bộ tin nhắn...", "pending");
+    fetch(SMS_API, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ action: "delete_all" })
+    })
+      .then(function (r) { return r.json(); })
+      .then(function (d) {
+        setSmsMsg(d.message || (d.ok ? "Đã xóa" : "Lỗi"), d.ok ? "ok" : "err");
+        loadSms();
+      })
+      .catch(function (e) { setSmsMsg("Lỗi: " + e, "err"); });
+  });
+
+  // ===== Wi-Fi Logic =====
+  function setWifiMsg(text, kind) {
+    var box = document.getElementById("wifiActionMsg");
+    if (!box) return;
+    box.textContent = text;
+    box.className = "action-msg show " + (kind || "pending");
+  }
+
+  function buildOptions(arr, selected) {
+    return arr.map(function (o) {
+      var val = String(o.v);
+      return '<option value="' + esc(val) + '"' + (val === String(selected) ? ' selected' : '') + '>' + esc(o.t) + '</option>';
+    }).join("");
+  }
+
+  function loadWifi() {
+    var grid = document.getElementById("wifiGrid");
+    grid.innerHTML = '<div class="empty-row" style="grid-column:1 / -1">Đang tải cấu hình Wi-Fi...</div>';
+    fetch(WIFI_API + "?t=" + Date.now(), { cache: "no-store" })
+      .then(function (r) { return r.json(); })
+      .then(function (res) {
+        wifiLoaded = true;
+        if (!res.ok || !Array.isArray(res.radios)) {
+          grid.innerHTML = '<div class="empty-row bad" style="grid-column:1 / -1">' + esc(res.message || "Không thể đọc cấu hình Wi-Fi") + '</div>';
+          return;
+        }
+        grid.innerHTML = res.radios.map(function (r) {
+          var is5 = (r.band === "5g");
+          var channels = is5
+            ? [{v:"auto",t:"Tự động"},{v:36,t:"36"},{v:40,t:"40"},{v:44,t:"44"},{v:48,t:"48"},{v:149,t:"149"},{v:153,t:"153"},{v:157,t:"157"},{v:161,t:"161"},{v:165,t:"165"}]
+            : [{v:"auto",t:"Tự động"},{v:1,t:"1"},{v:2,t:"2"},{v:3,t:"3"},{v:4,t:"4"},{v:5,t:"5"},{v:6,t:"6"},{v:7,t:"7"},{v:8,t:"8"},{v:9,t:"9"},{v:10,t:"10"},{v:11,t:"11"}];
+          var htmodes = is5
+            ? [{v:"VHT20",t:"VHT20"},{v:"VHT40",t:"VHT40"},{v:"VHT80",t:"VHT80"}]
+            : [{v:"HT20",t:"HT20"},{v:"HT40",t:"HT40"}];
+          var encs = [
+            {v:"none",t:"Không mật khẩu (Open)"},
+            {v:"psk2",t:"WPA2-PSK (Khuyên dùng)"},
+            {v:"sae-mixed",t:"WPA2/WPA3-SAE"},
+            {v:"psk-mixed",t:"WPA/WPA2-PSK"}
+          ];
+          var rid = esc(r.radio);
+          var isOpen = (r.encryption === "none");
+          return '<div class="ctrl-box" id="wifi-box-' + rid + '">' +
+            '<h4>' +
+              '<span>' + esc(r.label) + ' <span class="sms-meta">(' + esc(r.hardware || r.radio) + ')</span></span>' +
+              '<span class="mini-tag ' + (r.disabled ? "warn" : "ok") + '">' + (r.disabled ? "Đang tắt" : (r.clients + " thiết bị")) + '</span>' +
+            '</h4>' +
+            '<div class="field-row" style="align-items:center;margin-bottom:10px">' +
+              '<label class="switch-lbl"><input type="checkbox" id="wf-en-' + rid + '"' + (!r.disabled ? " checked" : "") + '><span>Bật phát Wi-Fi</span></label>' +
+              '<label class="switch-lbl"><input type="checkbox" id="wf-hid-' + rid + '"' + (r.hidden ? " checked" : "") + '><span>Ẩn tên Wi-Fi</span></label>' +
+            '</div>' +
+            '<div class="field"><label for="wf-ssid-' + rid + '">Tên Wi-Fi (SSID)</label><input type="text" id="wf-ssid-' + rid + '" maxlength="32" value="' + esc(r.ssid) + '"></div>' +
+            '<div class="field"><label for="wf-enc-' + rid + '">Bảo mật</label><select id="wf-enc-' + rid + '" data-radio="' + rid + '" class="wf-enc-sel">' + buildOptions(encs, r.encryption) + '</select></div>' +
+            '<div class="field"><label for="wf-key-' + rid + '">Mật khẩu (8–63 ký tự)</label>' +
+              '<div class="pw-wrap"><input type="password" id="wf-key-' + rid + '" value="' + esc(r.key) + '"' + (isOpen ? " disabled" : "") + '>' +
+              '<button type="button" class="btn btn-sm wf-eye-btn" data-target="wf-key-' + rid + '">Hiện</button></div>' +
+            '</div>' +
+            '<div class="field-row">' +
+              '<div class="field"><label for="wf-ch-' + rid + '">Kênh phát (Hiện tại: ' + esc(r.live_channel || "—") + ')</label><select id="wf-ch-' + rid + '">' + buildOptions(channels, r.channel) + '</select></div>' +
+              '<div class="field"><label for="wf-ht-' + rid + '">Độ rộng kênh</label><select id="wf-ht-' + rid + '">' + buildOptions(htmodes, r.htmode) + '</select></div>' +
+            '</div>' +
+            '<div class="field"><label for="wf-pwr-' + rid + '">Công suất phát (dBm, 1–30)</label><input type="number" id="wf-pwr-' + rid + '" min="1" max="30" value="' + esc(r.txpower) + '"></div>' +
+            '<div class="btn-row">' +
+              '<button type="button" class="btn btn-accent wf-save-btn" data-radio="' + rid + '">Lưu &amp; Áp dụng ' + esc(r.label) + '</button>' +
+            '</div>' +
+          '</div>';
+        }).join("");
+
+        var encSels = grid.querySelectorAll(".wf-enc-sel");
+        for (var i = 0; i < encSels.length; i++) {
+          encSels[i].addEventListener("change", function () {
+            var rn = this.getAttribute("data-radio");
+            document.getElementById("wf-key-" + rn).disabled = (this.value === "none");
+          });
+        }
+        var eyeBtns = grid.querySelectorAll(".wf-eye-btn");
+        for (var j = 0; j < eyeBtns.length; j++) {
+          eyeBtns[j].addEventListener("click", function () {
+            var inp = document.getElementById(this.getAttribute("data-target"));
+            var show = (inp.type === "password");
+            inp.type = show ? "text" : "password";
+            this.textContent = show ? "Ẩn" : "Hiện";
+          });
+        }
+        var saveBtns = grid.querySelectorAll(".wf-save-btn");
+        for (var k = 0; k < saveBtns.length; k++) {
+          saveBtns[k].addEventListener("click", function () {
+            var rn = this.getAttribute("data-radio");
+            var payload = {
+              radio: rn,
+              disabled: !document.getElementById("wf-en-" + rn).checked,
+              hidden: document.getElementById("wf-hid-" + rn).checked,
+              ssid: document.getElementById("wf-ssid-" + rn).value,
+              encryption: document.getElementById("wf-enc-" + rn).value,
+              key: document.getElementById("wf-key-" + rn).value,
+              channel: document.getElementById("wf-ch-" + rn).value,
+              htmode: document.getElementById("wf-ht-" + rn).value,
+              txpower: document.getElementById("wf-pwr-" + rn).value
+            };
+            if (!confirm("Áp dụng cấu hình Wi-Fi mới cho " + rn + "? Thiết bị kết nối Wi-Fi có thể ngắt kết nối 3–5 giây.")) return;
+            setWifiMsg("Đang lưu và áp dụng cấu hình Wi-Fi...", "pending");
+            fetch(WIFI_API, {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify(payload)
+            })
+              .then(function (r) { return r.json(); })
+              .then(function (d) {
+                setWifiMsg(d.message || (d.ok ? "Đã lưu" : "Lỗi"), d.ok ? "ok" : "err");
+                if (d.ok) setTimeout(loadWifi, 5500);
+              })
+              .catch(function (e) { setWifiMsg("Lỗi lưu Wi-Fi: " + e, "err"); });
+          });
+        }
+      })
+      .catch(function (err) {
+        grid.innerHTML = '<div class="empty-row bad" style="grid-column:1 / -1">Lỗi kết nối Wi-Fi API: ' + esc(err) + '</div>';
+      });
+  }
+
+  document.getElementById("wifiReloadBtn").addEventListener("click", loadWifi);
+
+  // ===== TTL Logic =====
+  function setTtlMsg(text, kind) {
+    var box = document.getElementById("ttlActionMsg");
+    if (!box) return;
+    box.textContent = text;
+    box.className = "action-msg show " + (kind || "pending");
+  }
+
+  function applyTtlStateToUi(d) {
+    document.getElementById("ttlEnabled").checked = !!d.enabled;
+    document.getElementById("ttlVal").value = d.ttl || 64;
+    document.getElementById("ttlIpv6").checked = (d.ipv6 !== false);
+    document.getElementById("ttlPre").checked = !!d.prerouting;
+    var sc = d.scope === "wan_modem" ? "wan_modem" : "all";
+    var radios = document.querySelectorAll('input[name="ttl_scope"]');
+    for (var i = 0; i < radios.length; i++) radios[i].checked = (radios[i].value === sc);
+    var badge = document.getElementById("ttlBadge");
+    if (badge) badge.textContent = (d.active && d.enabled) ? ("TTL " + d.ttl) : "Tắt";
+    document.getElementById("ttlRules").textContent = (d.rules && d.rules.trim()) ? d.rules : "Đang tắt (chưa có rule chỉnh TTL).";
+  }
+
+  function loadTtl() {
+    fetch(TTL_API + "?t=" + Date.now(), { cache: "no-store" })
+      .then(function (r) { return r.json(); })
+      .then(function (d) {
+        ttlLoaded = true;
+        if (!d.ok) { setTtlMsg(d.message || "Không thể đọc cấu hình TTL", "err"); return; }
+        applyTtlStateToUi(d);
+      })
+      .catch(function (e) { setTtlMsg("Lỗi kết nối TTL API: " + e, "err"); });
+  }
+
+  function saveTtl(enabled) {
+    var scEl = document.querySelector('input[name="ttl_scope"]:checked');
+    var payload = {
+      enabled: enabled,
+      ttl: Number(document.getElementById("ttlVal").value),
+      scope: scEl ? scEl.value : "all",
+      ipv6: document.getElementById("ttlIpv6").checked,
+      prerouting: document.getElementById("ttlPre").checked
+    };
+    setTtlMsg(enabled ? "Đang lưu và áp dụng TTL..." : "Đang tắt chỉnh TTL...", "pending");
+    fetch(TTL_API, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload)
+    })
+      .then(function (r) { return r.json(); })
+      .then(function (d) {
+        setTtlMsg(d.message || (d.ok ? "Thành công" : "Thất bại"), d.ok ? "ok" : "err");
+        if (d.ok) applyTtlStateToUi(d);
+      })
+      .catch(function (e) { setTtlMsg("Lỗi lưu TTL: " + e, "err"); });
+  }
+
+  var ttlPresets = document.querySelectorAll(".ttl-preset");
+  for (var p = 0; p < ttlPresets.length; p++) {
+    ttlPresets[p].addEventListener("click", function () {
+      document.getElementById("ttlVal").value = this.getAttribute("data-ttl");
+      document.getElementById("ttlEnabled").checked = true;
+    });
+  }
+  document.getElementById("ttlSaveBtn").addEventListener("click", function () {
+    saveTtl(document.getElementById("ttlEnabled").checked);
+  });
+  document.getElementById("ttlDisableBtn").addEventListener("click", function () {
+    if (!confirm("Xác nhận tắt chỉnh TTL và khôi phục mặc định?")) return;
+    saveTtl(false);
+  });
+  document.getElementById("ttlReloadBtn").addEventListener("click", loadTtl);
+
+  // ===== Ping Watchdog Logic =====
+  function setWdMsg(text, kind) {
+    var box = document.getElementById("wdActionMsg");
+    if (!box) return;
+    box.textContent = text;
+    box.className = "action-msg show " + (kind || "pending");
+  }
+
+  function applyWatchdogUi(d) {
+    document.getElementById("wdEnabled").checked = !!d.enabled;
+    document.getElementById("wdHost1").value = d.host1 || "8.8.8.8";
+    document.getElementById("wdHost2").value = d.host2 !== undefined ? d.host2 : "1.1.1.1";
+    document.getElementById("wdInterval").value = d.interval || 60;
+    document.getElementById("wdFails").value = d.fails || 2;
+    document.getElementById("wdCooldown").value = d.cooldown || 180;
+    document.getElementById("wdMode").value = d.mode || "smart_escalate";
+
+    var pill = document.getElementById("wdStatusPill");
+    if (d.running && d.enabled) {
+      pill.textContent = "Đang chạy";
+      pill.className = "mini-tag ok";
+    } else if (d.enabled) {
+      pill.textContent = "Đã bật (chờ)";
+      pill.className = "mini-tag warn";
+    } else {
+      pill.textContent = "Đang tắt";
+      pill.className = "mini-tag";
+    }
+
+    var st = d.state || {};
+    var stText = st.message
+      ? (st.message + " · Kiểm tra lúc: " + (st.last_check || "—") + " · Lấy lại sóng: " + (st.reset_count || 0) + "/2 · Reboot: " + (st.reboot_count || 0) + " · Lần gần nhất: " + (st.last_action || "—"))
+      : "Watchdog hiện đang tắt hoặc chờ chu kỳ kiểm tra đầu tiên.";
+    document.getElementById("wdStateLine").textContent = stText;
+    document.getElementById("wdLog").textContent = (d.log && d.log.trim()) ? d.log : "Chưa có nhật ký Ping Watchdog.";
+  }
+
+  function loadWatchdog() {
+    fetch(WD_API + "?t=" + Date.now(), { cache: "no-store" })
+      .then(function (r) { return r.json(); })
+      .then(function (d) {
+        if (d && d.auth_required) { showLoginScreen(); return; }
+        wdLoaded = true;
+        if (!d.ok) { setWdMsg(d.message || "Không thể đọc cấu hình Watchdog", "err"); return; }
+        applyWatchdogUi(d);
+      })
+      .catch(function (e) { setWdMsg("Lỗi kết nối Watchdog API: " + e, "err"); });
+  }
+
+  document.getElementById("wdSaveBtn").addEventListener("click", function () {
+    var payload = {
+      action: "save",
+      enabled: document.getElementById("wdEnabled").checked,
+      host1: document.getElementById("wdHost1").value.trim(),
+      host2: document.getElementById("wdHost2").value.trim(),
+      interval: Number(document.getElementById("wdInterval").value),
+      fails: Number(document.getElementById("wdFails").value),
+      cooldown: Number(document.getElementById("wdCooldown").value),
+      mode: document.getElementById("wdMode").value
+    };
+    setWdMsg("Đang lưu cấu hình Ping Watchdog...", "pending");
+    fetch(WD_API, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload)
+    })
+      .then(function (r) { return r.json(); })
+      .then(function (d) {
+        if (d && d.auth_required) { showLoginScreen(); return; }
+        setWdMsg(d.message || (d.ok ? "Đã lưu" : "Lỗi"), d.ok ? "ok" : "err");
+        if (d.ok) applyWatchdogUi(d);
+      })
+      .catch(function (e) { setWdMsg("Lỗi lưu Watchdog: " + e, "err"); });
+  });
+
+  document.getElementById("wdTestBtn").addEventListener("click", function () {
+    var h1 = document.getElementById("wdHost1").value.trim();
+    var h2 = document.getElementById("wdHost2").value.trim();
+    setWdMsg("Đang kiểm tra ping...", "pending");
+    fetch(WD_API, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ action: "test_ping", host1: h1, host2: h2 })
+    })
+      .then(function (r) { return r.json(); })
+      .then(function (d) {
+        if (d && d.auth_required) { showLoginScreen(); return; }
+        if (!d.ok) { setWdMsg(d.message || "Lỗi test ping", "err"); return; }
+        var lines = (d.results || []).map(function (it) { return it.host + ": " + it.text; });
+        var anyOk = (d.results || []).some(function (it) { return it.ok; });
+        setWdMsg("Kết quả Ping — " + lines.join(" · "), anyOk ? "ok" : "err");
+      })
+      .catch(function (e) { setWdMsg("Lỗi test ping: " + e, "err"); });
+  });
+
+  document.getElementById("wdClearLogBtn").addEventListener("click", function () {
+    fetch(WD_API, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ action: "clear_log" })
+    })
+      .then(function (r) { return r.json(); })
+      .then(function (d) {
+        if (d.ok) applyWatchdogUi(d);
+        setWdMsg(d.message || "Đã xóa nhật ký", d.ok ? "ok" : "err");
+      });
+  });
+
+  document.getElementById("wdReloadBtn").addEventListener("click", loadWatchdog);
+
+  // ===== Clients & Blocking Logic =====
+  function setClientsMsg(text, kind) {
+    var box = document.getElementById("clientsActionMsg");
+    if (!box) return;
+    box.textContent = text;
+    box.className = "action-msg show " + (kind || "pending");
+  }
+
+  function renderClientsTable() {
+    var tbody = document.getElementById("clientsTbody");
+    var filtered = clientsData.filter(function (c) {
+      if (clientsFilter === "lan") return c.type === "lan";
+      if (clientsFilter === "wifi") return c.type === "wifi_2g" || c.type === "wifi_5g";
+      if (clientsFilter === "blocked") return !!c.blocked;
+      return true;
+    });
+    if (filtered.length === 0) {
+      tbody.innerHTML = '<tr><td colspan="6" class="empty-row">Không có thiết bị nào trong mục lọc này.</td></tr>';
+      return;
+    }
+    tbody.innerHTML = filtered.map(function (c) {
+      var tags = "";
+      if (c.is_self) tags += ' <span class="mini-tag ok">Thiết bị này</span>';
+      if (c.blocked) tags += ' <span class="mini-tag warn">Đang chặn</span>';
+      var conn = esc(c.type_label) + (c.signal_dbm !== null && c.signal_dbm !== undefined ? ' <span class="sms-meta">(' + esc(c.signal_dbm) + ' dBm)</span>' : '');
+      var st = c.blocked
+        ? '<span class="bad"><strong>Đã chặn</strong></span>'
+        : (c.online ? '<span class="good"><strong>Online</strong></span>' : '<span class="sms-meta">Offline</span>');
+      var actBtn = c.blocked
+        ? '<button type="button" class="btn btn-sm btn-accent cl-act-btn" data-act="unblock" data-mac="' + esc(c.mac) + '" data-name="' + esc(c.hostname) + '" data-self="' + (c.is_self ? "1" : "0") + '">Bỏ chặn</button>'
+        : '<button type="button" class="btn btn-sm btn-danger cl-act-btn" data-act="block" data-mac="' + esc(c.mac) + '" data-name="' + esc(c.hostname) + '" data-self="' + (c.is_self ? "1" : "0") + '">Chặn</button>';
+      return '<tr>' +
+        '<td data-label="Thiết bị"><span><strong>' + esc(c.hostname) + '</strong>' + tags + '</span></td>' +
+        '<td data-label="Kết nối"><span>' + conn + '</span></td>' +
+        '<td data-label="Địa chỉ IP">' + esc(c.ip || "—") + '</td>' +
+        '<td data-label="Địa chỉ MAC" style="font-family:ui-monospace,Consolas,monospace;font-size:12px">' + esc(c.mac.toUpperCase()) + '</td>' +
+        '<td data-label="Trạng thái">' + st + '</td>' +
+        '<td data-label="Hành động">' + actBtn + '</td>' +
+      '</tr>';
+    }).join("");
+
+    var btns = tbody.querySelectorAll(".cl-act-btn");
+    for (var i = 0; i < btns.length; i++) {
+      btns[i].addEventListener("click", function () {
+        var act = this.getAttribute("data-act");
+        var mac = this.getAttribute("data-mac");
+        var name = this.getAttribute("data-name");
+        var isSelf = this.getAttribute("data-self") === "1";
+        if (act === "block") {
+          var msg = isSelf
+            ? "CẢNH BÁO: Đây là thiết bị bạn đang dùng! Chặn sẽ ngắt Internet của máy này (vẫn vào lại 192.168.1.1 để bỏ chặn). Tiếp tục?"
+            : "Xác nhận chặn Internet của thiết bị " + name + " (" + mac.toUpperCase() + ")?";
+          if (!confirm(msg)) return;
+        }
+        callClientsAction({ action: act, mac: mac, name: name });
+      });
+    }
+  }
+
+  function applyClientsResponse(d) {
+    clientsData = d.clients || [];
+    var s = d.summary || {};
+    document.getElementById("clientsBadge").textContent = String(s.online || 0) + (s.blocked ? ("/" + s.blocked + "x") : "");
+    document.getElementById("clientsSummary").innerHTML =
+      '<span class="mini-tag">Tổng: ' + (s.total || 0) + '</span>' +
+      '<span class="mini-tag ok">Online: ' + (s.online || 0) + '</span>' +
+      '<span class="mini-tag">LAN: ' + (s.lan || 0) + '</span>' +
+      '<span class="mini-tag">Wi-Fi 2.4G: ' + (s.wifi_2g || 0) + '</span>' +
+      '<span class="mini-tag">Wi-Fi 5G: ' + (s.wifi_5g || 0) + '</span>' +
+      '<span class="mini-tag ' + (s.blocked ? "warn" : "") + '">Đang chặn: ' + (s.blocked || 0) + '</span>';
+    renderClientsTable();
+  }
+
+  function loadClients() {
+    fetch(CLIENTS_API + "?t=" + Date.now(), { cache: "no-store" })
+      .then(function (r) { return r.json(); })
+      .then(function (d) {
+        clientsLoaded = true;
+        if (!d.ok) { setClientsMsg(d.message || "Không thể đọc danh sách thiết bị", "err"); return; }
+        applyClientsResponse(d);
+      })
+      .catch(function (e) { setClientsMsg("Lỗi kết nối API thiết bị: " + e, "err"); });
+  }
+
+  function callClientsAction(payload) {
+    setClientsMsg("Đang cập nhật quy tắc chặn...", "pending");
+    fetch(CLIENTS_API, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload)
+    })
+      .then(function (r) { return r.json(); })
+      .then(function (d) {
+        setClientsMsg(d.message || (d.ok ? "Thành công" : "Thất bại"), d.ok ? "ok" : "err");
+        if (d.ok) applyClientsResponse(d);
+      })
+      .catch(function (e) { setClientsMsg("Lỗi cập nhật chặn thiết bị: " + e, "err"); });
+  }
+
+  var clFilters = document.querySelectorAll(".cl-filter");
+  for (var f = 0; f < clFilters.length; f++) {
+    clFilters[f].addEventListener("click", function () {
+      clientsFilter = this.getAttribute("data-filter");
+      for (var k = 0; k < clFilters.length; k++) {
+        clFilters[k].classList.toggle("btn-accent", clFilters[k] === this);
+      }
+      renderClientsTable();
+    });
+  }
+  document.getElementById("clientsReloadBtn").addEventListener("click", loadClients);
+  document.getElementById("clientsUnblockAllBtn").addEventListener("click", function () {
+    if (!confirm("Xác nhận bỏ chặn TOÀN BỘ thiết bị?")) return;
+    callClientsAction({ action: "unblock_all" });
+  });
+  document.getElementById("clManualBlockBtn").addEventListener("click", function () {
+    var mac = document.getElementById("clManualMac").value.trim();
+    var name = document.getElementById("clManualName").value.trim();
+    if (!mac) { setClientsMsg("Vui lòng nhập địa chỉ MAC", "err"); return; }
+    callClientsAction({ action: "block", mac: mac, name: name });
+    document.getElementById("clManualMac").value = "";
+    document.getElementById("clManualName").value = "";
+  });
+
+  // ===== Cyber-Tech Login & Session Management =====
+  var AUTH_API = "/cgi-bin/wwan-auth";
+  var isAuthenticated = false;
+  var animFrameId = null;
+  var mousePt = { x: -9999, y: -9999 };
+
+  function startTechCanvas() {
+    if (animFrameId) return;
+    var cvs = document.getElementById("techCanvas");
+    if (!cvs || !cvs.getContext) return;
+    var ctx = cvs.getContext("2d");
+    var nodes = [];
+    var W = 0, H = 0;
+
+    function resize() {
+      W = cvs.width = window.innerWidth;
+      H = cvs.height = window.innerHeight;
+    }
+    resize();
+    window.addEventListener("resize", resize);
+
+    var count = Math.min(58, Math.max(28, Math.floor((W * H) / 22000)));
+    for (var i = 0; i < count; i++) {
+      nodes.push({
+        x: Math.random() * W,
+        y: Math.random() * H,
+        vx: (Math.random() - 0.5) * 0.65,
+        vy: (Math.random() - 0.5) * 0.65,
+        r: Math.random() * 1.8 + 1.1,
+        c: i % 3 === 0 ? "#34d399" : "#38bdf8"
+      });
+    }
+
+    function step() {
+      ctx.clearRect(0, 0, W, H);
+      for (var i = 0; i < nodes.length; i++) {
+        var p = nodes[i];
+        p.x += p.vx;
+        p.y += p.vy;
+        if (p.x < 0 || p.x > W) p.vx *= -1;
+        if (p.y < 0 || p.y > H) p.vy *= -1;
+
+        ctx.beginPath();
+        ctx.arc(p.x, p.y, p.r, 0, Math.PI * 2);
+        ctx.fillStyle = p.c;
+        ctx.fill();
+
+        for (var j = i + 1; j < nodes.length; j++) {
+          var q = nodes[j];
+          var dx = p.x - q.x, dy = p.y - q.y;
+          var dist = Math.sqrt(dx * dx + dy * dy);
+          if (dist < 145) {
+            ctx.beginPath();
+            ctx.moveTo(p.x, p.y);
+            ctx.lineTo(q.x, q.y);
+            ctx.strokeStyle = "rgba(56, 189, 248, " + ((1 - dist / 145) * 0.28).toFixed(3) + ")";
+            ctx.lineWidth = 1;
+            ctx.stroke();
+          }
+        }
+
+        var mdx = p.x - mousePt.x, mdy = p.y - mousePt.y;
+        var mdist = Math.sqrt(mdx * mdx + mdy * mdy);
+        if (mdist < 170) {
+          ctx.beginPath();
+          ctx.moveTo(p.x, p.y);
+          ctx.lineTo(mousePt.x, mousePt.y);
+          ctx.strokeStyle = "rgba(52, 211, 153, " + ((1 - mdist / 170) * 0.45).toFixed(3) + ")";
+          ctx.lineWidth = 1.2;
+          ctx.stroke();
+        }
+      }
+      animFrameId = requestAnimationFrame(step);
+    }
+    animFrameId = requestAnimationFrame(step);
+  }
+
+  function stopTechCanvas() {
+    if (animFrameId) {
+      cancelAnimationFrame(animFrameId);
+      animFrameId = null;
+    }
+  }
+
+  document.getElementById("loginScreen").addEventListener("mousemove", function (e) {
+    mousePt.x = e.clientX;
+    mousePt.y = e.clientY;
+  });
+
+  function unlockDashboard() {
+    isAuthenticated = true;
+    document.getElementById("loginScreen").classList.add("hidden");
+    document.getElementById("appWrap").classList.add("unlocked");
+    stopTechCanvas();
+
+    try {
+      var cachedStatus = localStorage.getItem("wwan_last_status");
+      if (cachedStatus) {
+        var parsed = JSON.parse(cachedStatus);
+        if (parsed && parsed.ok) updateUI(parsed, null);
+      }
+    } catch (e) {}
+
+    fetchStatus(false);
+    setTimeout(loadTtl, 300);
+    setTimeout(loadClients, 600);
+    startTimer();
+  }
+
+  function showLoginScreen(hasPw) {
+    isAuthenticated = false;
+    if (timerId) { clearInterval(timerId); timerId = null; }
+    document.getElementById("appWrap").classList.remove("unlocked");
+    document.getElementById("loginScreen").classList.remove("hidden");
+    if (hasPw === false) {
+      document.getElementById("loginNoPwHint").classList.add("show");
+    } else if (hasPw === true) {
+      document.getElementById("loginNoPwHint").classList.remove("show");
+    }
+    startTechCanvas();
+    setTimeout(function () { document.getElementById("loginPass").focus(); }, 100);
+  }
+
+  document.getElementById("loginEyeBtn").addEventListener("click", function () {
+    var inp = document.getElementById("loginPass");
+    var show = inp.type === "password";
+    inp.type = show ? "text" : "password";
+    this.textContent = show ? "Ẩn" : "Hiện";
+  });
+
+  document.getElementById("loginForm").addEventListener("submit", function (e) {
+    e.preventDefault();
+    var errBox = document.getElementById("loginErr");
+    var btn = document.getElementById("loginBtn");
+    errBox.classList.remove("show");
+    btn.disabled = true;
+    btn.textContent = "Đang xác thực...";
+
+    fetch(AUTH_API, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        action: "login",
+        username: document.getElementById("loginUser").value.trim(),
+        password: document.getElementById("loginPass").value,
+        remember: document.getElementById("loginRemember").checked
+      })
+    })
+      .then(function (r) { return r.json(); })
+      .then(function (d) {
+        btn.disabled = false;
+        btn.textContent = "Đăng nhập hệ thống";
+        if (d && d.ok && d.authenticated) {
+          document.getElementById("loginPass").value = "";
+          smsLoaded = false;
+          wifiLoaded = false;
+          ttlLoaded = false;
+          clientsLoaded = false;
+          unlockDashboard();
+        } else {
+          errBox.textContent = (d && d.message) || "Đăng nhập thất bại";
+          errBox.classList.add("show");
+        }
+      })
+      .catch(function (err) {
+        btn.disabled = false;
+        btn.textContent = "Đăng nhập hệ thống";
+        errBox.textContent = "Lỗi kết nối máy chủ: " + err;
+        errBox.classList.add("show");
+      });
+  });
+
+  document.getElementById("logoutBtn").addEventListener("click", function () {
+    fetch(AUTH_API, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ action: "logout" })
+    }).finally(function () {
+      try { localStorage.removeItem("wwan_last_status"); } catch (e) {}
+      showLoginScreen();
+    });
+  });
+
+  // Initial render placeholders, then check session
+  CARDS.forEach(function (c) { renderCardSection(c, null, null); });
+  fetch(AUTH_API + "?action=check&t=" + Date.now(), { cache: "no-store" })
+    .then(function (r) { return r.json(); })
+    .then(function (d) {
+      if (d && d.authenticated) {
+        unlockDashboard();
+      } else {
+        showLoginScreen(d ? d.has_password : undefined);
+      }
+    })
+    .catch(function () {
+      showLoginScreen();
+    });
+})();
+</script>
+</body>
+</html>

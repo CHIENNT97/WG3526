@@ -1,0 +1,322 @@
+#!/usr/bin/lua
+-- Fibocom L860-GL (Intel XMM7560) Band Lock & Control Action CGI Backend
+
+local json = require("luci.jsonc")
+require("wwan_auth").require_auth()
+local ok_nx, nixio = pcall(require, "nixio")
+
+local CACHE_FILE = "/tmp/wwan_cache.json"
+local STATIC_CACHE_FILE = "/tmp/wwan_static_cache.json"
+local LOCK_DIR = "/tmp/wwan_status.lock"
+
+local function send_json(tbl)
+	io.write("Content-Type: application/json; charset=utf-8\r\n")
+	io.write("Cache-Control: no-cache, no-store, must-revalidate\r\n")
+	io.write("Pragma: no-cache\r\n")
+	io.write("Expires: 0\r\n\r\n")
+	io.write(json.stringify(tbl, false))
+	io.write("\n")
+end
+
+local function trim(s)
+	if not s then return "" end
+	return (s:gsub("^%s+", ""):gsub("%s+$", ""))
+end
+
+local function file_exists(path)
+	local f = io.open(path, "r")
+	if f then
+		f:close()
+		return true
+	end
+	return false
+end
+
+local function read_file(path)
+	local f = io.open(path, "r")
+	if not f then return nil end
+	local content = f:read("*a")
+	f:close()
+	return content
+end
+
+local function write_file(path, content)
+	local f = io.open(path, "w")
+	if not f then return false end
+	f:write(content)
+	f:close()
+	return true
+end
+
+local function run_cmd(cmd)
+	local p = io.popen(cmd)
+	if not p then return "" end
+	local out = p:read("*a") or ""
+	p:close()
+	return out
+end
+
+local function sh_quote(s)
+	return "'" .. tostring(s):gsub("'", "'\\''") .. "'"
+end
+
+local function acquire_lock()
+	local now = os.time()
+	local ts_str = read_file(LOCK_DIR .. "/ts")
+	if ts_str then
+		local ts = tonumber(trim(ts_str)) or 0
+		if now - ts > 15 then
+			os.execute("rm -rf " .. LOCK_DIR .. " 2>/dev/null")
+		end
+	end
+	for _ = 1, 30 do
+		local ok = os.execute("mkdir " .. LOCK_DIR .. " 2>/dev/null")
+		if ok == 0 or ok == true then
+			write_file(LOCK_DIR .. "/ts", tostring(os.time()))
+			return true
+		end
+		if ok_nx and nixio and nixio.nanosleep then
+			nixio.nanosleep(0, 120000000)
+		else
+			os.execute("sleep 1")
+		end
+	end
+	return false
+end
+
+local function release_lock()
+	os.execute("rm -rf " .. LOCK_DIR .. " 2>/dev/null")
+end
+
+local function ensure_tty_ready(port)
+	if not port or port == "" then return end
+	local dev = port:match("([^/]+)$") or "tty"
+	local marker = "/tmp/wwan_tty_ready_" .. dev
+	local cur_id = "1"
+	if ok_nx and nixio and nixio.fs and nixio.fs.stat then
+		local st = nixio.fs.stat(port)
+		if st and st.ctime then cur_id = tostring(st.ctime) end
+	end
+	local saved = read_file(marker)
+	if saved and trim(saved) == cur_id then return end
+
+	local gscript = "/tmp/wwan_init_" .. dev .. ".gcom"
+	write_file(gscript, [[opengt
+set com 115200n81
+set comecho off
+set senddelay 0.01
+waitquiet 0.2 0.05
+send "ATE0^m"
+waitfor 1 "OK","ERROR"
+exit 0
+]])
+	os.execute(string.format("timeout 3 gcom -d %s -s %s >/dev/null 2>&1", sh_quote(port), sh_quote(gscript)))
+	os.remove(gscript)
+	write_file(marker, cur_id)
+end
+
+local function at_cmd(port, cmd, timeout_sec)
+	ensure_tty_ready(port)
+	timeout_sec = timeout_sec or 4
+	local full = string.format(
+		"printf '%%s\\n' %s | timeout %d atinout - %s - 2>/dev/null",
+		sh_quote(cmd),
+		timeout_sec,
+		sh_quote(port)
+	)
+	local out = run_cmd(full)
+	return out:gsub("\r", "")
+end
+
+local function pick_l860_port()
+	-- Prefer /dev/ttyACM2 (dedicated secondary AT port); never touch /dev/ttyACM1
+	for _, p in ipairs({ "/dev/ttyACM2", "/dev/ttyACM0" }) do
+		if file_exists(p) then
+			local resp = at_cmd(p, "AT", 2)
+			if resp:match("OK") then
+				return p
+			end
+		end
+	end
+	return nil
+end
+
+local function read_request_json()
+	local clen = tonumber(os.getenv("CONTENT_LENGTH") or "0") or 0
+	local body = ""
+	if clen > 0 and clen < 65536 then
+		body = io.read(clen) or ""
+	end
+	body = trim(body)
+	if body ~= "" then
+		local ok, data = pcall(json.parse, body)
+		if ok and type(data) == "table" then return data end
+	end
+	local q = os.getenv("QUERY_STRING") or ""
+	local params = {}
+	for k, v in q:gmatch("([^&=]+)=([^&=]*)") do
+		params[k] = v:gsub("+", " "):gsub("%%(%x%x)", function(h)
+			return string.char(tonumber(h, 16))
+		end)
+	end
+	return params
+end
+
+local req = read_request_json()
+local action = trim(tostring(req.action or ""))
+
+if action == "" then
+	send_json({ ok = false, message = "Thiếu tham số action" })
+	return
+end
+
+local locked = acquire_lock()
+if not locked then
+	send_json({ ok = false, action = action, message = "Cổng AT đang bận, vui lòng thử lại" })
+	return
+end
+
+local ok, err = pcall(function()
+	local port = pick_l860_port()
+	if not port then
+		send_json({ ok = false, action = action, message = "Không tìm thấy cổng AT của L860-GL" })
+		return
+	end
+
+	if action == "set_mode" then
+		local mode = tonumber(req.mode)
+		local cmd = nil
+		local label = nil
+		if mode == 4 then
+			cmd = "AT+XACT=4,2,,0"
+			label = "Auto (3G/4G ưu tiên 4G)"
+		elseif mode == 2 then
+			cmd = "AT+XACT=2,,,0"
+			label = "Chỉ 4G LTE"
+		elseif mode == 1 then
+			cmd = "AT+XACT=1,,,0"
+			label = "Chỉ 3G WCDMA"
+		else
+			send_json({ ok = false, action = action, message = "Chế độ mạng không hợp lệ (chấp nhận 4=Auto, 2=LTE, 1=3G)" })
+			return
+		end
+		local resp = trim(at_cmd(port, cmd, 5))
+		os.remove(CACHE_FILE)
+		os.remove(STATIC_CACHE_FILE)
+		local success = resp:match("OK") ~= nil
+		send_json({
+			ok = success,
+			action = action,
+			port = port,
+			cmd = cmd,
+			response = resp,
+			message = success and ("Đã đặt chế độ mạng L860-GL: " .. label) or ("Modem từ chối đổi chế độ: " .. resp),
+		})
+
+	elseif action == "set_bands" then
+		local is_default = (req.default == true or req.default == "true")
+		local cmd = nil
+		local band_labels = {}
+
+		if is_default then
+			cmd = "AT+XACT=4,2,,0"
+		else
+			if type(req.bands) ~= "table" or #req.bands == 0 then
+				send_json({ ok = false, action = action, message = "Vui lòng chọn ít nhất 1 band LTE" })
+				return
+			end
+			local seen = {}
+			local sorted = {}
+			for _, bval in ipairs(req.bands) do
+				local b = tonumber(bval)
+				if b and b >= 1 and b <= 66 and math.floor(b) == b and not seen[b] then
+					seen[b] = true
+					sorted[#sorted + 1] = b
+				end
+			end
+			if #sorted == 0 then
+				send_json({ ok = false, action = action, message = "Danh sách band LTE không hợp lệ" })
+				return
+			end
+			table.sort(sorted)
+			local xact_nums = {}
+			for _, b in ipairs(sorted) do
+				xact_nums[#xact_nums + 1] = tostring(100 + b)
+				band_labels[#band_labels + 1] = "B" .. tostring(b)
+			end
+			cmd = "AT+XACT=2,,," .. table.concat(xact_nums, ",")
+		end
+
+		local resp = trim(at_cmd(port, cmd, 5))
+		os.remove(CACHE_FILE)
+		os.remove(STATIC_CACHE_FILE)
+		local success = resp:match("OK") ~= nil
+		local msg_ok = is_default
+			and "Đã khôi phục tất cả Band LTE mặc định cho L860-GL"
+			or ("Đã khóa Band LTE L860-GL: " .. table.concat(band_labels, ", "))
+		send_json({
+			ok = success,
+			action = action,
+			port = port,
+			cmd = cmd,
+			response = resp,
+			message = success and msg_ok or ("Modem từ chối đặt Band LTE: " .. resp),
+		})
+
+	elseif action == "reset_rf" then
+		local r0 = trim(at_cmd(port, "AT+CFUN=4", 5))
+		os.execute("sleep 1")
+		local r1 = trim(at_cmd(port, "AT+CFUN=1", 5))
+		os.remove(CACHE_FILE)
+		os.remove(STATIC_CACHE_FILE)
+		local success = (r1:match("OK") ~= nil)
+		send_json({
+			ok = success,
+			action = action,
+			port = port,
+			response = r0 .. "\n---\n" .. r1,
+			message = success and "Đã reset sóng L860-GL (CFUN=4/1), đang kết nối lại..." or "Lỗi khi reset sóng L860-GL",
+		})
+
+	elseif action == "reboot_modem" then
+		local resp = trim(at_cmd(port, "AT+CFUN=15", 4))
+		if not resp:match("OK") then
+			resp = trim(at_cmd(port, "AT+CFUN=1,1", 4))
+		end
+		os.remove(CACHE_FILE)
+		os.remove(STATIC_CACHE_FILE)
+		local success = resp:match("OK") ~= nil
+		send_json({
+			ok = success,
+			action = action,
+			port = port,
+			response = resp,
+			message = success and "Đã gửi lệnh khởi động lại L860-GL, chờ 20-30s để modem lên lại" or "Lỗi khi gửi lệnh khởi động lại",
+		})
+
+	elseif action == "at_cmd" then
+		local cmd = trim(tostring(req.cmd or ""))
+		if cmd == "" or #cmd > 120 or not cmd:match('^[Aa][Tt][%w%+%^%?=,"%-_/%.:]*$') then
+			send_json({ ok = false, action = action, message = "Lệnh AT không hợp lệ hoặc chứa ký tự không được phép" })
+			return
+		end
+		local resp = trim(at_cmd(port, cmd, 4))
+		send_json({
+			ok = true,
+			action = action,
+			port = port,
+			cmd = cmd,
+			response = resp,
+			message = "Đã thực thi " .. cmd,
+		})
+
+	else
+		send_json({ ok = false, action = action, message = "Action không được hỗ trợ: " .. action })
+	end
+end)
+
+release_lock()
+
+if not ok then
+	send_json({ ok = false, action = action, message = "Lỗi nội bộ: " .. tostring(err) })
+end

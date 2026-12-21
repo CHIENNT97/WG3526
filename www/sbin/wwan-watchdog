@@ -1,0 +1,225 @@
+#!/bin/sh
+# WWAN Ping Watchdog Daemon (auto-reset/reboot modem on Internet loss)
+
+CONF="/etc/wwan-watchdog.conf"
+STATE_FILE="/tmp/wwan_watchdog_state.json"
+LOG_FILE="/tmp/wwan_watchdog.log"
+LOCK_DIR="/tmp/wwan_status.lock"
+MAX_LOG_LINES=30
+
+load_conf() {
+	ENABLED=0
+	HOST1="8.8.8.8"
+	HOST2="1.1.1.1"
+	INTERVAL=60
+	FAILS=2
+	COOLDOWN=180
+	ACTION="smart_escalate"
+	[ -f "$CONF" ] && . "$CONF"
+	[ -z "$HOST1" ] && HOST1="8.8.8.8"
+	[ -z "$INTERVAL" ] || [ "$INTERVAL" -lt 15 ] 2>/dev/null && INTERVAL=60
+	[ -z "$FAILS" ] || [ "$FAILS" -lt 1 ] 2>/dev/null && FAILS=2
+	[ -z "$COOLDOWN" ] || [ "$COOLDOWN" -lt 30 ] 2>/dev/null && COOLDOWN=180
+	[ -z "$ACTION" ] && ACTION="smart_escalate"
+}
+
+log_msg() {
+	local ts line
+	ts="$(date '+%H:%M:%S %d/%m/%Y')"
+	line="[$ts] $1"
+	echo "$line" >> "$LOG_FILE"
+	if [ -f "$LOG_FILE" ]; then
+		local count
+		count=$(wc -l < "$LOG_FILE" 2>/dev/null || echo 0)
+		if [ "$count" -gt "$MAX_LOG_LINES" ]; then
+			tail -n "$MAX_LOG_LINES" "$LOG_FILE" > "${LOG_FILE}.tmp" && mv "${LOG_FILE}.tmp" "$LOG_FILE"
+		fi
+	fi
+}
+
+write_state() {
+	local st="$1"
+	local msg="$2"
+	local now
+	now="$(date '+%H:%M:%S %d/%m/%Y')"
+	printf '{"status":"%s","last_check":"%s","fail_count":%d,"reset_count":%d,"reboot_count":%d,"last_action":"%s","message":"%s"}\n' \
+		"$st" "$now" "$FAIL_COUNT" "$RESET_COUNT" "$REBOOT_COUNT" "$LAST_ACTION" "$msg" > "$STATE_FILE"
+}
+
+acquire_lock() {
+	local i=0
+	while [ "$i" -lt 25 ]; do
+		if mkdir "$LOCK_DIR" 2>/dev/null; then
+			date +%s > "$LOCK_DIR/ts"
+			return 0
+		fi
+		sleep 1
+		i=$((i + 1))
+	done
+	return 1
+}
+
+release_lock() {
+	rm -rf "$LOCK_DIR" 2>/dev/null
+}
+
+send_at() {
+	local port="$1"
+	local cmd="$2"
+	printf '%s\n' "$cmd" | timeout 4 atinout - "$port" - >/dev/null 2>&1
+}
+
+detect_card() {
+	for d in /sys/bus/usb/devices/*; do
+		[ -f "$d/idVendor" ] && [ -f "$d/idProduct" ] || continue
+		local vp
+		vp="$(cat "$d/idVendor" 2>/dev/null):$(cat "$d/idProduct" 2>/dev/null)"
+		case "$vp" in
+			8087:095a|2cb7:0007) echo "l860"; return ;;
+			2c7c:0125) echo "ec20f"; return ;;
+			413c:81e4|413c:81e6|413c:81d7|413c:81e0|0489:e0b4|0489:e0b5) echo "dw5829"; return ;;
+		esac
+	done
+	echo "unknown"
+}
+
+do_recovery() {
+	local act="$1"
+	local card
+	card="$(detect_card)"
+	LAST_ACTION="$(date '+%H:%M:%S %d/%m/%Y') ($act)"
+
+	if [ "$act" = "router_reboot" ]; then
+		log_msg "Mất mạng liên tiếp -> Khởi động lại toàn bộ router!"
+		write_state "rebooting" "Đang khởi động lại router..."
+		sync
+		reboot
+		exit 0
+	fi
+
+	acquire_lock || true
+
+	if [ "$act" = "modem_reboot" ]; then
+		log_msg "Mất mạng liên tiếp -> Khởi động lại card $card"
+		if [ "$card" = "l860" ] && [ -e /dev/ttyACM2 ]; then
+			send_at /dev/ttyACM2 "AT+CFUN=15" || send_at /dev/ttyACM2 "AT+CFUN=1,1"
+		elif [ "$card" = "dw5829" ] && [ -e /dev/ttyUSB1 ]; then
+			send_at /dev/ttyUSB1 "AT+CFUN=1,1"
+		elif [ "$card" = "ec20f" ] && [ -e /dev/ttyUSB3 ]; then
+			send_at /dev/ttyUSB3 "AT+CFUN=1,1"
+		elif [ -e /dev/ttyUSB2 ]; then
+			send_at /dev/ttyUSB2 "AT+CFUN=1,1"
+		elif [ -e /dev/ttyACM0 ]; then
+			send_at /dev/ttyACM0 "AT+CFUN=15"
+		fi
+		rm -f /tmp/wwan_cache.json /tmp/wwan_static_cache.json
+	else
+		log_msg "Mất mạng liên tiếp -> Reset sóng card $card"
+		if [ "$card" = "l860" ] && [ -e /dev/ttyACM2 ]; then
+			send_at /dev/ttyACM2 "AT+CFUN=4"
+			sleep 2
+			send_at /dev/ttyACM2 "AT+CFUN=1"
+			ifup 4G_L860 >/dev/null 2>&1 &
+		elif [ "$card" = "dw5829" ] && [ -e /dev/ttyUSB1 ]; then
+			send_at /dev/ttyUSB1 "AT+CFUN=0"
+			sleep 2
+			send_at /dev/ttyUSB1 "AT+CFUN=1"
+			ifup 4G_DW5829 >/dev/null 2>&1 &
+		elif [ "$card" = "ec20f" ] && [ -e /dev/ttyUSB3 ]; then
+			send_at /dev/ttyUSB3 "AT+CFUN=0"
+			sleep 2
+			send_at /dev/ttyUSB3 "AT+CFUN=1"
+		elif [ -e /dev/ttyUSB2 ]; then
+			send_at /dev/ttyUSB2 "AT+CFUN=0"
+			sleep 2
+			send_at /dev/ttyUSB2 "AT+CFUN=1"
+		elif [ -e /dev/ttyACM0 ]; then
+			send_at /dev/ttyACM0 "AT+CFUN=4"
+			sleep 2
+			send_at /dev/ttyACM0 "AT+CFUN=1"
+		fi
+		rm -f /tmp/wwan_cache.json /tmp/wwan_static_cache.json
+	fi
+
+	release_lock
+}
+
+FAIL_COUNT=0
+RESET_COUNT=0
+REBOOT_COUNT=0
+LAST_ACTION="Chưa có"
+
+# Boot grace period (90s) to avoid reboot loops on startup
+UPTIME=$(awk '{print int($1)}' /proc/uptime 2>/dev/null || echo 100)
+if [ "$UPTIME" -lt 90 ]; then
+	WAIT_BOOT=$((90 - UPTIME))
+	log_msg "Chờ ổn định sau khi khởi động (${WAIT_BOOT}s)..."
+	write_state "grace" "Chờ ổn định sau boot"
+	sleep "$WAIT_BOOT"
+fi
+
+load_conf
+if [ "$ENABLED" != "1" ]; then
+	exit 0
+fi
+
+log_msg "Watchdog bắt đầu (Host: $HOST1${HOST2:+, $HOST2}, Chu kỳ: ${INTERVAL}s, Lỗi tối đa: $FAILS, Hành động: $ACTION)"
+
+while true; do
+	load_conf
+	if [ "$ENABLED" != "1" ]; then
+		log_msg "Watchdog đã tắt"
+		write_state "stopped" "Đã tắt"
+		exit 0
+	fi
+
+	PING_OK=0
+	if ping -c 2 -W 3 "$HOST1" >/dev/null 2>&1; then
+		PING_OK=1
+	elif [ -n "$HOST2" ] && ping -c 2 -W 3 "$HOST2" >/dev/null 2>&1; then
+		PING_OK=1
+	fi
+
+	if [ "$PING_OK" -eq 1 ]; then
+		if [ "$FAIL_COUNT" -gt 0 ] || [ "$RESET_COUNT" -gt 0 ]; then
+			log_msg "Mạng đã phục hồi trở lại"
+		fi
+		FAIL_COUNT=0
+		RESET_COUNT=0
+		write_state "ok" "Kết nối bình thường"
+		sleep "$INTERVAL"
+	else
+		FAIL_COUNT=$((FAIL_COUNT + 1))
+		log_msg "Ping lỗi ($FAIL_COUNT/$FAILS): $HOST1${HOST2:+, $HOST2}"
+		write_state "failing" "Ping thất bại ($FAIL_COUNT/$FAILS)"
+		if [ "$ACTION" = "smart_escalate" ]; then
+			if [ "$RESET_COUNT" -gt 0 ] || [ "$FAIL_COUNT" -ge "$FAILS" ]; then
+				FAIL_COUNT=0
+				if [ "$RESET_COUNT" -lt 2 ]; then
+					RESET_COUNT=$((RESET_COUNT + 1))
+					log_msg "Mất mạng -> Thử lấy lại sóng lần $RESET_COUNT/2"
+					do_recovery "modem_reset"
+					WAIT_REC=45
+					[ "$COOLDOWN" -lt "$WAIT_REC" ] && WAIT_REC="$COOLDOWN"
+					write_state "recovering" "Đang lấy lại sóng lần $RESET_COUNT/2 (chờ ${WAIT_REC}s)"
+					sleep "$WAIT_REC"
+				else
+					REBOOT_COUNT=$((REBOOT_COUNT + 1))
+					RESET_COUNT=0
+					log_msg "Đã thử lấy lại sóng 2 lần không được -> Khởi động lại toàn bộ modem/router!"
+					do_recovery "router_reboot"
+				fi
+			else
+				sleep "$INTERVAL"
+			fi
+		elif [ "$FAIL_COUNT" -ge "$FAILS" ]; then
+			REBOOT_COUNT=$((REBOOT_COUNT + 1))
+			FAIL_COUNT=0
+			do_recovery "$ACTION"
+			write_state "cooldown" "Đang chờ hồi phục (${COOLDOWN}s)"
+			sleep "$COOLDOWN"
+		else
+			sleep "$INTERVAL"
+		fi
+	fi
+done

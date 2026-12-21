@@ -1,0 +1,352 @@
+#!/usr/bin/lua
+-- Connected LAN / Wi-Fi Clients & Persistent MAC Blocking CGI (fw4 / nftables)
+
+local json = require("luci.jsonc")
+require("wwan_auth").require_auth()
+
+local BLOCK_FILE = "/etc/nftables.d/91-wwan-block.nft"
+
+local function send_json(tbl)
+	io.write("Content-Type: application/json; charset=utf-8\r\n")
+	io.write("Cache-Control: no-cache, no-store, must-revalidate\r\n")
+	io.write("Pragma: no-cache\r\n")
+	io.write("Expires: 0\r\n\r\n")
+	io.write(json.stringify(tbl, false))
+	io.write("\n")
+end
+
+local function trim(s)
+	if not s then return "" end
+	return (s:gsub("^%s+", ""):gsub("%s+$", ""))
+end
+
+local function read_file(path)
+	local f = io.open(path, "r")
+	if not f then return nil end
+	local content = f:read("*a")
+	f:close()
+	return content
+end
+
+local function write_file(path, content)
+	local f = io.open(path, "w")
+	if not f then return false end
+	f:write(content)
+	f:close()
+	return true
+end
+
+local function run_cmd(cmd)
+	local p = io.popen(cmd)
+	if not p then return "" end
+	local out = p:read("*a") or ""
+	p:close()
+	return out
+end
+
+local function normalize_mac(m)
+	if not m then return nil end
+	local s = trim(tostring(m)):lower():gsub("%-", ":")
+	if s:match("^%x%x:%x%x:%x%x:%x%x:%x%x:%x%x$") then
+		return s
+	end
+	return nil
+end
+
+local function sanitize_name(n)
+	if not n then return "" end
+	local s = trim(tostring(n)):gsub("[\r\n;=]", " ")
+	if #s > 40 then s = s:sub(1, 40) end
+	return s
+end
+
+local function read_blocked()
+	local blocked = {}
+	local order = {}
+	local names = {}
+	local txt = read_file(BLOCK_FILE)
+	if not txt then return blocked, order, names end
+
+	local mac_line = txt:match("#%s*WWAN_BLOCK_MACS%s+([^\n]+)")
+	if mac_line then
+		for m in mac_line:gmatch("([%x:]+)") do
+			local nm = normalize_mac(m)
+			if nm and not blocked[nm] then
+				blocked[nm] = true
+				order[#order + 1] = nm
+			end
+		end
+	end
+
+	local name_line = txt:match("#%s*WWAN_BLOCK_NAMES%s+([^\n]+)")
+	if name_line then
+		for pair in name_line:gmatch("[^;]+") do
+			local k, v = pair:match("^([^=]+)=(.*)$")
+			local nm = normalize_mac(k)
+			if nm and v and v ~= "" then
+				names[nm] = trim(v)
+			end
+		end
+	end
+	return blocked, order, names
+end
+
+local function write_blocked(order, names)
+	if #order == 0 then
+		os.remove(BLOCK_FILE)
+		os.execute("/sbin/fw4 reload >/dev/null 2>&1")
+		os.execute("/usr/sbin/nft delete chain inet fw4 wwan_block_clients >/dev/null 2>&1")
+		return true, ""
+	end
+
+	local name_parts = {}
+	for _, m in ipairs(order) do
+		local nm = sanitize_name(names[m])
+		if nm ~= "" then
+			name_parts[#name_parts + 1] = m .. "=" .. nm
+		end
+	end
+
+	local lines = {
+		"# WWAN_BLOCK_MACS " .. table.concat(order, ","),
+		"# WWAN_BLOCK_NAMES " .. table.concat(name_parts, ";"),
+		"chain wwan_block_clients {",
+		"    type filter hook forward priority -5; policy accept;",
+		"    ether saddr { " .. table.concat(order, ", ") .. " } drop",
+		"}",
+		"",
+	}
+	local prev = read_file(BLOCK_FILE)
+	if not write_file(BLOCK_FILE, table.concat(lines, "\n")) then
+		return false, "Không thể ghi " .. BLOCK_FILE
+	end
+
+	local rc = os.execute("/sbin/fw4 reload >/tmp/wwan_block_reload.log 2>&1")
+	local log = trim(read_file("/tmp/wwan_block_reload.log") or "")
+	os.remove("/tmp/wwan_block_reload.log")
+	local live = trim(run_cmd("/usr/sbin/nft list chain inet fw4 wwan_block_clients 2>/dev/null"))
+	if (rc ~= 0 and rc ~= true) or live == "" then
+		if prev then write_file(BLOCK_FILE, prev) else os.remove(BLOCK_FILE) end
+		os.execute("/sbin/fw4 reload >/dev/null 2>&1")
+		return false, "Lỗi áp dụng fw4/nftables: " .. (log ~= "" and log or "không tạo được chain chặn")
+	end
+	return true, ""
+end
+
+local function parse_iwinfo_assoc(netdev, ctype, wifi_map)
+	local out = run_cmd("iwinfo " .. netdev .. " assoclist 2>/dev/null")
+	for line in out:gmatch("[^\n]+") do
+		local mac, rest = line:match("^([%x:]+)%s+(.*)$")
+		local nm = normalize_mac(mac)
+		if nm then
+			local sig = rest and rest:match("([%-]%d+)%s*dBm")
+			wifi_map[nm] = {
+				type = ctype,
+				signal_dbm = sig and tonumber(sig) or nil,
+			}
+		end
+	end
+end
+
+local function collect_clients()
+	local self_ip = trim(os.getenv("REMOTE_ADDR") or "")
+	local blocked, _, blocked_names = read_blocked()
+
+	local wifi_map = {}
+	parse_iwinfo_assoc("phy0-ap0", "wifi_2g", wifi_map)
+	parse_iwinfo_assoc("phy1-ap0", "wifi_5g", wifi_map)
+
+	local by_mac = {}
+	local function ensure(mac)
+		if not by_mac[mac] then
+			by_mac[mac] = {
+				mac = mac,
+				ip = "",
+				hostname = "",
+				type = "lan",
+				type_label = "LAN (Dây)",
+				signal_dbm = nil,
+				arp_state = "",
+				online = false,
+				blocked = (blocked[mac] == true),
+				is_self = false,
+			}
+		end
+		return by_mac[mac]
+	end
+
+	-- DHCP leases: expiry mac ip hostname clientid
+	local leases = read_file("/tmp/dhcp.leases") or ""
+	for line in leases:gmatch("[^\n]+") do
+		local _exp, mac, ip, host = line:match("^(%S+)%s+(%S+)%s+(%S+)%s+(%S+)")
+		local nm = normalize_mac(mac)
+		if nm then
+			local c = ensure(nm)
+			if ip and ip ~= "*" then c.ip = ip end
+			if host and host ~= "*" then c.hostname = host end
+		end
+	end
+
+	-- ARP table on br-lan
+	local neigh = run_cmd("ip -4 neigh show dev br-lan 2>/dev/null")
+	for line in neigh:gmatch("[^\n]+") do
+		local ip, mac, state = line:match("^(%d+%.%d+%.%d+%.%d+)%s+lladdr%s+([%x:]+)%s+(%S+)")
+		local nm = normalize_mac(mac)
+		if nm then
+			local c = ensure(nm)
+			if c.ip == "" then c.ip = ip end
+			c.arp_state = state or ""
+			if state == "REACHABLE" or state == "DELAY" or state == "PROBE" or state == "STALE" then
+				c.online = true
+			end
+		end
+	end
+
+	-- Wi-Fi associations
+	for nm, w in pairs(wifi_map) do
+		local c = ensure(nm)
+		c.type = w.type
+		c.type_label = (w.type == "wifi_5g") and "Wi-Fi 5 GHz" or "Wi-Fi 2.4 GHz"
+		c.signal_dbm = w.signal_dbm
+		c.online = true
+	end
+
+	-- Ensure all blocked MACs appear even if offline
+	for nm, _ in pairs(blocked) do
+		local c = ensure(nm)
+		c.blocked = true
+		if c.hostname == "" and blocked_names[nm] then
+			c.hostname = blocked_names[nm]
+		end
+	end
+
+	local list = {}
+	local summary = { total = 0, online = 0, lan = 0, wifi_2g = 0, wifi_5g = 0, blocked = 0 }
+	for _, c in pairs(by_mac) do
+		if self_ip ~= "" and c.ip == self_ip then c.is_self = true end
+		if c.hostname == "" then c.hostname = "Không tên" end
+		list[#list + 1] = c
+		summary.total = summary.total + 1
+		if c.online then summary.online = summary.online + 1 end
+		if c.blocked then summary.blocked = summary.blocked + 1 end
+		if c.type == "wifi_2g" then summary.wifi_2g = summary.wifi_2g + 1
+		elseif c.type == "wifi_5g" then summary.wifi_5g = summary.wifi_5g + 1
+		else summary.lan = summary.lan + 1 end
+	end
+
+	table.sort(list, function(a, b)
+		if a.online ~= b.online then return a.online end
+		if a.blocked ~= b.blocked then return a.blocked end
+		return (a.ip ~= "" and a.ip or "999") < (b.ip ~= "" and b.ip or "999")
+	end)
+
+	return self_ip, summary, list
+end
+
+local function read_request_json()
+	local method = os.getenv("REQUEST_METHOD") or "GET"
+	if method ~= "POST" then return nil end
+	local clen = tonumber(os.getenv("CONTENT_LENGTH") or "0") or 0
+	if clen <= 0 or clen > 16384 then return nil end
+	local body = trim(io.read(clen) or "")
+	if body == "" then return nil end
+	local ok, data = pcall(json.parse, body)
+	if ok and type(data) == "table" then return data end
+	return nil
+end
+
+local ok, err = pcall(function()
+	local method = os.getenv("REQUEST_METHOD") or "GET"
+	if method == "POST" then
+		local req = read_request_json()
+		if not req then
+			send_json({ ok = false, message = "Dữ liệu gửi lên không hợp lệ" })
+			return
+		end
+		local action = trim(tostring(req.action or ""))
+		local blocked, order, names = read_blocked()
+
+		if action == "unblock_all" then
+			local wok, werr = write_blocked({}, {})
+			if not wok then
+				send_json({ ok = false, message = werr })
+				return
+			end
+			local self_ip, summary, list = collect_clients()
+			send_json({
+				ok = true,
+				self_ip = self_ip,
+				summary = summary,
+				clients = list,
+				message = "Đã bỏ chặn toàn bộ thiết bị",
+			})
+			return
+		end
+
+		local mac = normalize_mac(req.mac)
+		if not mac then
+			send_json({ ok = false, message = "Địa chỉ MAC không hợp lệ (định dạng AA:BB:CC:DD:EE:FF)" })
+			return
+		end
+
+		if action == "block" then
+			if not blocked[mac] then
+				blocked[mac] = true
+				order[#order + 1] = mac
+			end
+			local nm = sanitize_name(req.name)
+			if nm ~= "" then names[mac] = nm end
+			local wok, werr = write_blocked(order, names)
+			if not wok then
+				send_json({ ok = false, message = werr })
+				return
+			end
+			local self_ip, summary, list = collect_clients()
+			send_json({
+				ok = true,
+				self_ip = self_ip,
+				summary = summary,
+				clients = list,
+				message = "Đã chặn Internet của thiết bị " .. mac .. " (vẫn giữ truy cập trang quản trị)",
+			})
+			return
+
+		elseif action == "unblock" then
+			local new_order = {}
+			for _, m in ipairs(order) do
+				if m ~= mac then new_order[#new_order + 1] = m end
+			end
+			names[mac] = nil
+			local wok, werr = write_blocked(new_order, names)
+			if not wok then
+				send_json({ ok = false, message = werr })
+				return
+			end
+			local self_ip, summary, list = collect_clients()
+			send_json({
+				ok = true,
+				self_ip = self_ip,
+				summary = summary,
+				clients = list,
+				message = "Đã bỏ chặn thiết bị " .. mac,
+			})
+			return
+		end
+
+		send_json({ ok = false, message = "Action không hợp lệ: " .. action })
+		return
+	end
+
+	-- GET
+	local self_ip, summary, list = collect_clients()
+	send_json({
+		ok = true,
+		self_ip = self_ip,
+		summary = summary,
+		clients = list,
+	})
+end)
+
+if not ok then
+	send_json({ ok = false, message = "Lỗi nội bộ: " .. tostring(err) })
+end

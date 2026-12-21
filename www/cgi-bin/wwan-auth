@@ -1,0 +1,133 @@
+#!/usr/bin/lua
+-- Login / Logout / Session Check CGI for WG3526 BY NTC Dashboard
+
+local json = require("luci.jsonc")
+local sys = require("luci.sys")
+local auth = require("wwan_auth")
+
+local function trim(s)
+	if not s then return "" end
+	return (s:gsub("^%s+", ""):gsub("%s+$", ""))
+end
+
+local function send_json(tbl, extra_headers)
+	if extra_headers then
+		for _, h in ipairs(extra_headers) do
+			io.write(h .. "\r\n")
+		end
+	end
+	io.write("Content-Type: application/json; charset=utf-8\r\n")
+	io.write("Cache-Control: no-cache, no-store, must-revalidate\r\n")
+	io.write("Pragma: no-cache\r\n")
+	io.write("Expires: 0\r\n\r\n")
+	io.write(json.stringify(tbl, false))
+	io.write("\n")
+end
+
+local function root_has_password()
+	local pw = sys.user.getpasswd("root")
+	return (pw ~= nil and pw ~= "" and pw ~= "!" and pw ~= "*")
+end
+
+local function read_request_json()
+	local method = os.getenv("REQUEST_METHOD") or "GET"
+	if method == "POST" then
+		local clen = tonumber(os.getenv("CONTENT_LENGTH") or "0") or 0
+		if clen > 0 and clen < 16384 then
+			local body = trim(io.read(clen) or "")
+			if body ~= "" then
+				local ok, data = pcall(json.parse, body)
+				if ok and type(data) == "table" then return data end
+			end
+		end
+	end
+	local q = os.getenv("QUERY_STRING") or ""
+	local params = {}
+	for k, v in q:gmatch("([^&=]+)=([^&=]*)") do
+		params[k] = v:gsub("+", " "):gsub("%%(%x%x)", function(h)
+			return string.char(tonumber(h, 16))
+		end)
+	end
+	return params
+end
+
+local ok, err = pcall(function()
+	local req = read_request_json()
+	local method = os.getenv("REQUEST_METHOD") or "GET"
+	local action = trim(tostring(req.action or (method == "GET" and "check" or "")))
+
+	if action == "check" then
+		local authed, user = auth.check_session()
+		send_json({
+			ok = true,
+			authenticated = authed,
+			user = authed and user or nil,
+			has_password = root_has_password(),
+		})
+		return
+	end
+
+	if action == "login" and method == "POST" then
+		local ip = os.getenv("REMOTE_ADDR") or "unknown"
+		local allowed, wait_sec = auth.check_rate_limit(ip)
+		if not allowed then
+			send_json({
+				ok = false,
+				authenticated = false,
+				message = string.format("Đăng nhập sai quá nhiều lần. Vui lòng thử lại sau %d giây.", wait_sec),
+			})
+			return
+		end
+
+		local username = trim(tostring(req.username or "root"))
+		local password = tostring(req.password or "")
+		local remember = (req.remember == true or req.remember == "true" or req.remember == 1 or req.remember == "1")
+
+		if username ~= "root" or not sys.user.checkpasswd("root", password) then
+			auth.record_failure(ip)
+			send_json({
+				ok = false,
+				authenticated = false,
+				message = "Sai tài khoản hoặc mật khẩu hệ thống",
+			})
+			return
+		end
+
+		auth.clear_failures(ip)
+		local sid, ttl = auth.create_session("root", remember)
+		if not sid then
+			send_json({ ok = false, authenticated = false, message = "Không thể khởi tạo phiên đăng nhập" })
+			return
+		end
+
+		local cookie = string.format(
+			"Set-Cookie: wwan_sid=%s; Path=/; HttpOnly; SameSite=Strict%s",
+			sid,
+			remember and string.format("; Max-Age=%d", ttl) or ""
+		)
+		send_json({
+			ok = true,
+			authenticated = true,
+			user = "root",
+			message = "Đăng nhập thành công",
+		}, { cookie })
+		return
+	end
+
+	if action == "logout" then
+		auth.destroy_session()
+		local clear_cookie = "Set-Cookie: wwan_sid=; Path=/; Max-Age=0; HttpOnly; SameSite=Strict"
+		send_json({
+			ok = true,
+			authenticated = false,
+			message = "Đã đăng xuất",
+		}, { clear_cookie })
+		return
+	end
+
+	send_json({ ok = false, message = "Yêu cầu không hợp lệ" })
+end)
+
+if not ok then
+	send_json({ ok = false, message = "Lỗi xác thực: " .. tostring(err) })
+end
