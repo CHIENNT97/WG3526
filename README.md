@@ -12,14 +12,14 @@ Tính năng: xem sóng, khoá band & điều khiển AT, đọc/gửi/xóa SMS, 
 
 ---
 
-## 1. Đưa mã nguồn lên GitHub
+## 1. Đẩy cập nhật lên GitHub
 
-Tạo một repository mới trên GitHub (ví dụ `wg3526-wwan-web`), sau đó chạy trong thư mục dự án:
+Repository đã gắn sẵn remote `origin` (`https://github.com/CHIENNT97/WG3526.git`). Khi có thay đổi mới, chạy:
 
 ```bash
-git remote add origin https://github.com/<USERNAME>/wg3526-wwan-web.git
-git branch -M main
-git push -u origin main
+git add .
+git commit -m "Update wg3526-wwan-web"
+git push
 ```
 
 ---
@@ -30,7 +30,7 @@ git push -u origin main
 
 ```bash
 cd openwrt
-git clone https://github.com/<USERNAME>/wg3526-wwan-web.git package/wg3526-wwan-web
+git clone https://github.com/CHIENNT97/WG3526.git package/wg3526-wwan-web
 ```
 
 ### Cách 2: Khai báo qua `feeds.conf.default`
@@ -38,7 +38,7 @@ git clone https://github.com/<USERNAME>/wg3526-wwan-web.git package/wg3526-wwan-
 Thêm dòng sau vào `feeds.conf.default`:
 
 ```text
-src-git wg3526wwan https://github.com/<USERNAME>/wg3526-wwan-web.git
+src-git wg3526wwan https://github.com/CHIENNT97/WG3526.git
 ```
 
 Sau đó cập nhật feeds:

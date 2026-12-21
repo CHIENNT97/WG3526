@@ -4,6 +4,7 @@ PKG_NAME:=wg3526-wwan-web
 PKG_VERSION:=1.0.0
 PKG_RELEASE:=1
 PKGARCH:=all
+PKG_MAINTAINER:=CHIENNT97 <nguyentrungchien24241997@gmail.com>
 
 include $(INCLUDE_DIR)/package.mk
 
@@ -12,6 +13,7 @@ define Package/wg3526-wwan-web
 	CATEGORY:=Network
 	SUBMENU:=WWAN
 	TITLE:=WG3526 BY NTC - WWAN Dashboard (DW5829e / L860-GL / EC20F)
+	URL:=https://github.com/CHIENNT97/WG3526
 	DEPENDS:=+uhttpd +lua +luci-lib-jsonc +luci-lib-nixio +luci-base +comgt +atinout +modemmanager +firewall4
 endef
 
