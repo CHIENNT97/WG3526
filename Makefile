@@ -12,7 +12,7 @@ define Package/wg3526-wwan-web
 	CATEGORY:=Network
 	SUBMENU:=WWAN
 	TITLE:=WG3526 BY NTC - WWAN Dashboard (DW5829e / L860-GL / EC20F)
-	DEPENDS:=+uhttpd +lua +luci-lib-jsonc +luci-lib-nixio +luci-base +comgt
+	DEPENDS:=+uhttpd +lua +luci-lib-jsonc +luci-lib-nixio +luci-base +comgt +atinout +modemmanager +firewall4
 endef
 
 define Package/wg3526-wwan-web/description

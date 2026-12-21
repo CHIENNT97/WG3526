@@ -60,18 +60,16 @@ Network --->
         <*> wg3526-wwan-web
 ```
 
-Hoặc thêm vào file `.config`:
+Hoặc chỉ cần thêm 1 dòng sau vào file `.config`:
 
 ```ini
 CONFIG_PACKAGE_wg3526-wwan-web=y
-# Gói khuyến nghị theo nhu cầu sử dụng
-CONFIG_PACKAGE_atinout=y
-CONFIG_PACKAGE_modemmanager=y
-CONFIG_PACKAGE_comgt=y
-CONFIG_PACKAGE_firewall4=y
 ```
 
-> Lưu ý: `wg3526-wwan-web` phụ thuộc sẵn `+uhttpd +lua +luci-lib-jsonc +luci-lib-nixio +luci-base +comgt`. Các gói `atinout`, `modemmanager`, `firewall4` nên bật thêm tùy theo card WWAN và firmware bạn build.
+Khi kích chọn `wg3526-wwan-web`, OpenWrt / XWRT sẽ **tự động chọn toàn bộ** 9 gói phụ thuộc:
+`uhttpd`, `lua`, `luci-base`, `luci-lib-jsonc`, `luci-lib-nixio`, `comgt`, `atinout`, `modemmanager`, `firewall4`.
+
+> Lưu ý: gói `atinout` nằm trong feed `modemfeed` (đã có sẵn trên source XWRT của bạn). Nếu build trên source OpenWrt gốc chưa có `modemfeed`, hãy thêm feed chứa `atinout` trước khi chạy `make menuconfig`.
 
 ---
 
